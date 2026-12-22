@@ -37,6 +37,7 @@ export async function editTaskConversation(conversation: MyConversation, ctx: Di
     const statusKeyboard = new InlineKeyboard()
       .text("TODO (К выполнению)", "TODO").row()
       .text("IN_PROGRESS (В процессе)", "IN_PROGRESS").row()
+      .text("⛔ BLOCKED (Заблокирована)", "BLOCKED").row()
       .text("DONE (Выполнено)", "DONE").row()
       .text("❌ Отмена", "cancel");
     const status = await askButtons(conversation, ctx, "Выбери новый статус:", statusKeyboard);

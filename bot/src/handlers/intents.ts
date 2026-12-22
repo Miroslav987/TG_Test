@@ -21,6 +21,7 @@ const INTENT_DESCRIPTIONS: Record<string, string> = {
   MODIFY_ABSENCE: "изменить даты/время отсутствия",
   CANCEL_ABSENCE: "отменить отсутствие",
   VIEW_REPORTS: "посмотреть отчёт по сотруднику",
+  EVENING_REPORT: "подвести итоги дня",
 };
 
 const asText = (value: unknown, maxLength: number) =>
@@ -29,11 +30,12 @@ const asText = (value: unknown, maxLength: number) =>
 async function recognizeIntent(text: string) {
   const prompt = `Проанализируй сообщение пользователя и верни СТРОГО JSON без markdown-обёртки и пояснений:
 {
-  "intent": "NEW_TASK" | "NEW_PROJECT" | "MY_TASKS" | "MY_PROJECTS" | "NEW_ABSENCE" | "MODIFY_ABSENCE" | "CANCEL_ABSENCE" | "VIEW_REPORTS" | "HELP",
+  "intent": "NEW_TASK" | "NEW_PROJECT" | "MY_TASKS" | "MY_PROJECTS" | "NEW_ABSENCE" | "MODIFY_ABSENCE" | "CANCEL_ABSENCE" | "VIEW_REPORTS" | "EVENING_REPORT" | "HELP",
   "taskTitle": "строка или null (только если intent NEW_TASK — сама суть задачи, без упоминания проекта)",
   "projectName": "строка или null (только если intent NEW_TASK и в сообщении явно назван проект)",
   "projectTitle": "строка или null (только если intent NEW_PROJECT — название проекта, если явно названо)"
 }
+Правило для EVENING_REPORT: выбирай его, если пользователь подводит итоги дня: что сделал, что перенёс, какие новые задачи появились, или отчитывается за день.
 Сообщение: «${text}»`;
   const result = await getGeminiModel().generateContent(prompt);
   const parsed = parseModelJson(result.response.text());
@@ -141,6 +143,8 @@ intentHandlers.callbackQuery(/^intent_yes_(.+)$/, async (ctx) => {
       return ctx.conversation.enter("absence");
     case "VIEW_REPORTS":
       return ctx.conversation.enter("viewReports");
+    case "EVENING_REPORT":
+      return ctx.conversation.enter("evening", ctx.session.intentText);
     case "MY_TASKS":
       return showMyTasks(ctx);
     case "MY_PROJECTS":

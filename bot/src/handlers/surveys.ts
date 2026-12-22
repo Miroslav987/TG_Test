@@ -26,6 +26,8 @@ surveyHandlers.callbackQuery(/^ans_custom_(.+)$/, async (ctx) => {
   });
 });
 
+surveyHandlers.hears("📝 Итоги дня", (ctx) => ctx.conversation.enter("evening"));
+surveyHandlers.command("endday", (ctx) => ctx.conversation.enter("evening"));
 surveyHandlers.hears("🆕 Новый вопрос", (ctx) => ctx.conversation.enter("newQuestion"));
 surveyHandlers.command("newquestion", (ctx) => ctx.conversation.enter("newQuestion"));
 surveyHandlers.hears("📊 Отчёты", (ctx) => ctx.conversation.enter("viewReports"));

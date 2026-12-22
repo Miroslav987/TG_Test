@@ -73,6 +73,7 @@ projectActions.callbackQuery(/^reqdel_project_(.+)$/, async (ctx) => {
   await notifyAdmins(`🗑 <b>Запрос на удаление проекта</b>\n\nПользователь: ${escapeHtml(ctx.user.name)}\nПроект: «${escapeHtml(project.name)}»\nСоздан: ${createdAt}\n\nУдалить можно через админку → Проекты.`);
 });
 
+projectHandlers.hears("📁 Мои проекты", showMyProjects);
 projectHandlers.command("myprojects", showMyProjects);
 projectHandlers.hears("📂 Новый проект", (ctx) => ctx.conversation.enter("newProject"));
 projectHandlers.command("newproject", (ctx) => ctx.conversation.enter("newProject"));

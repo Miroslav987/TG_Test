@@ -177,10 +177,12 @@ export class Chat {
   }
 
   press(data: string, messageId = 1) {
+    const shown = this.telegram.calls.findLast(({ messageId: sent, payload }) =>
+      (sent ?? payload.message_id) === messageId && payload.text);
     return this.dispatch({
       callback_query: {
         id: "1", from: this.base.from, chat_instance: "1", data,
-        message: { message_id: messageId, date: 1, text: "текст", chat: this.base.chat },
+        message: { message_id: messageId, date: 1, text: shown?.payload.text ?? "текст", reply_markup: shown?.payload.reply_markup, chat: this.base.chat },
       },
     });
   }

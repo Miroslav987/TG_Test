@@ -76,7 +76,7 @@ describe("бот", { skip }, () => {
     it("кнопка отчёта открывает отчёт посреди другого диалога", async () => {
       const chat = chatOf(await createUser());
       await chat.send("/newproject");
-      assert.match(texts(await chat.press("start_evening")), /Рабочий день подошёл к концу/);
+      assert.match(texts(await chat.press("start_evening")), /Расскажи голосовым/);
     });
 
     it("быстрая кнопка срабатывает, не прерывая диалог", async () => {
@@ -200,7 +200,7 @@ describe("бот", { skip }, () => {
       });
       assert.match(texts(await chat.send("Починил user_id")), /Предварительный итог дня/);
       await prisma.task.delete({ where: { id: task.id } });
-      assert.match(texts(await chat.click("Сохранить")), /успешно сохранены/);
+      assert.match(texts(await chat.click("Сохранить")), /сохранены/);
 
       const checkIn = await prisma.checkIn.findFirstOrThrow({ include: { answers: true } });
       assert.equal(checkIn.answers[0].value, "Итог_дня & <b>");
@@ -226,6 +226,20 @@ describe("бот", { skip }, () => {
       assert.deepEqual(tasks.map((task) => [task.title, task.status, task.projectId]), [
         ["Вторая", "DONE", null], ["Третья", "DONE", project.id],
       ]);
+    });
+
+    it("итоги из свободного текста, смена проекта и дополнение", async () => {
+      const user = await createUser();
+      const project = await prisma.project.create({ data: { name: "Сайт", users: { connect: { id: user.id } } } });
+      const chat = chatOf(user);
+      gemini.replies.push({ intent: "EVENING_REPORT" }, { createNewDone: [{ title: "Меню" }], summary: "Ок" });
+      await chat.send("сегодня сделал меню");
+      assert.match(texts(await chat.click("Да")), /Предварительный итог дня/);
+      await chat.click("📂 1");
+      assert.match(texts(await chat.click("Сайт")), /Меню — Сайт/);
+      assert.match(texts(await chat.click("Сохранить")), /сохранены/);
+      assert.equal((await prisma.task.findFirstOrThrow()).projectId, project.id);
+      assert.match(texts(await chat.send("📝 Итоги дня")), /уже сдавал/);
     });
 
     it("большой черновик помещается в сообщение", async () => {
@@ -323,15 +337,31 @@ describe("бот", { skip }, () => {
       assert.match(texts(await chat.send("коротко")), /добавлена \(личная\)/);
     });
 
-    it("список задач приходит одним сообщением со страницами", async () => {
+    it("список задач: закрытие, возврат и удаление с подтверждением", async () => {
       const user = await createUser();
-      await prisma.task.createMany({ data: Array.from({ length: 20 }, (_, i) => ({ title: `<${i}>`.repeat(200), assigneeId: user.id })) });
+      await prisma.task.createMany({ data: Array.from({ length: 10 }, (_, i) => ({ title: `<${i}>_`.repeat(200), assigneeId: user.id })) });
       const chat = chatOf(user);
-      assert.equal((await chat.send("/mytasks")).length, 1);
-      assert.match(texts(await chat.click("Вперёд")), /Страница 2 из 3/);
-      await chat.click("Удалить 9");
-      assert.equal(await prisma.task.count(), 19);
-      assert.match(texts(await chat.press("delete_task_нет:0")), /Задача уже удалена/);
+      const lists = await chat.send("/mytasks");
+      assert.equal(lists.length, 2);
+      assert.match(texts(lists), /открыто: 10 \(продолжение\)/);
+
+      assert.match(texts(await chat.click("✅ 1.")), /открыто: 9/);
+      await chat.click("↩️ 1.");
+      assert.equal(await prisma.task.count({ where: { status: "DONE" } }), 0);
+
+      await chat.click("🗑");
+      assert.equal(await prisma.task.count(), 10);
+      await chat.click("Да, удалить");
+      assert.equal(await prisma.task.count(), 9);
+      assert.match(texts(await chat.press("delete_task_нет")), /Задача уже удалена/);
+    });
+
+    it("чужую задачу нельзя закрыть или удалить", async () => {
+      const owner = await createUser();
+      const task = await prisma.task.create({ data: { title: "Чужая", assigneeId: owner.id } });
+      const chat = chatOf(await createUser());
+      for (const button of ["tt", "dtc"]) assert.match(texts(await chat.press(`${button}_${task.id}`)), /Нет доступа/);
+      assert.equal(await prisma.task.count({ where: { status: "TODO" } }), 1);
     });
 
     it("отмена не оставляет проект и пустой чек-ин", async () => {

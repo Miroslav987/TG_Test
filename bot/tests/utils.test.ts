@@ -138,7 +138,7 @@ describe("тексты и ответы ИИ", () => {
     const open = [{ id: "t1", title: "Старая", projectId: "p1" }];
     const analysis = normalizeAnalysis({
       markDoneIds: ["t1", "нет"], postponeIds: ["t1"], summary: null,
-      createNewDone: [{ title: "Новая", projectId: "null" }, { title: "" }, null],
+      createNewDone: [{ title: "Новая", projectId: "null" }, { title: "Чужая", projectId: "p9" }, { title: "" }, null],
       createNewOpen: "не массив", unclearTasks: [{ title: " Неясная " }],
     }, open, [{ id: "p1" }]);
     assert.deepEqual(analysis, {
@@ -147,7 +147,7 @@ describe("тексты и ответы ИИ", () => {
         { originalId: "t1", action: "DONE", title: "Старая", projectId: "p1" },
         { action: "CREATE_DONE", title: "Новая", projectId: null },
       ],
-      unclearTitles: ["Неясная"],
+      unclear: [{ title: "Чужая", action: "CREATE_DONE" }, { title: "Неясная", action: "CREATE_DONE" }],
     });
   });
 });

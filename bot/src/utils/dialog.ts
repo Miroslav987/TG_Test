@@ -100,20 +100,20 @@ function addPage(
 /**
  * Выбор одного варианта кнопкой или вводом части названия, с постраничностью.
  * `extra` показываются на каждой странице. Возвращает null, если выбор отменён;
- * при `cancelable: false` кнопки отмены нет.
+ * `cancelLabel` меняет подпись кнопки отмены.
  */
 export async function pickOne(
   conversation: MyConversation,
   ctx: DialogContext,
-  options: { prompt: string; items: PickItem[]; extra?: PickItem[]; cancelable?: boolean },
+  options: { prompt: string; items: PickItem[]; extra?: PickItem[]; cancelLabel?: string },
 ): Promise<PickItem | null> {
-  const { prompt, items, extra = [], cancelable = true } = options;
+  const { prompt, items, extra = [], cancelLabel = "❌ Отмена" } = options;
   let page = 0;
 
   const buildKeyboard = () => {
     const keyboard = addPage(new InlineKeyboard(), items, page);
     extra.forEach((item, index) => keyboard.text(item.label, `extra_${index}`).row());
-    return cancelable ? keyboard.text("❌ Отмена", CANCEL) : keyboard;
+    return keyboard.text(cancelLabel, CANCEL);
   };
 
   while (true) {

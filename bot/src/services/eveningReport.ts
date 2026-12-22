@@ -16,8 +16,8 @@ export interface DraftTask {
 export interface EveningAnalysis {
   summary: string;
   tasks: Omit<DraftTask, "refId">[];
-  /** Новые задачи, для которых модель не определила проект. */
-  unclearTitles: string[];
+  /** Новые задачи, проект которых нужно уточнить у человека. */
+  unclear: { title: string; action: DraftAction }[];
 }
 
 interface OpenTask {
@@ -36,6 +36,7 @@ function toTitle(item: any): string | null {
 /** Приводит ответ модели к безопасному виду: неизвестные ID и мусор отбрасываются. */
 export function normalizeAnalysis(raw: any, openTasks: OpenTask[], projects: { id: string }[]): EveningAnalysis {
   const tasks: EveningAnalysis["tasks"] = [];
+  const unclear: EveningAnalysis["unclear"] = [];
 
   const addExisting = (ids: unknown, action: DraftAction) => {
     for (const id of asArray(ids)) {
@@ -50,8 +51,12 @@ export function normalizeAnalysis(raw: any, openTasks: OpenTask[], projects: { i
     for (const item of asArray(items)) {
       const title = toTitle(item);
       if (!title) continue;
-      const projectId = projects.some((project) => project.id === item.projectId) ? item.projectId : null;
-      tasks.push({ action, title, projectId });
+      const projectId = item.projectId && item.projectId !== "null" ? item.projectId : null;
+      if (projectId === null || projects.some((project) => project.id === projectId)) {
+        tasks.push({ action, title, projectId });
+      } else {
+        unclear.push({ title, action });
+      }
     }
   };
 
@@ -60,10 +65,15 @@ export function normalizeAnalysis(raw: any, openTasks: OpenTask[], projects: { i
   addNew(raw?.createNewDone, "CREATE_DONE");
   addNew(raw?.createNewOpen, "CREATE_OPEN");
 
+  for (const item of asArray(raw?.unclearTasks)) {
+    const title = toTitle(item);
+    if (title) unclear.push({ title, action: "CREATE_DONE" });
+  }
+
   return {
     summary: typeof raw?.summary === "string" ? raw.summary.trim() : "",
     tasks,
-    unclearTitles: asArray(raw?.unclearTasks).map(toTitle).filter((title): title is string => title !== null),
+    unclear,
   };
 }
 

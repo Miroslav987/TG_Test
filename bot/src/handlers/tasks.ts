@@ -1,78 +1,137 @@
 import { Composer, InlineKeyboard } from "grammy";
 import { formatInTimeZone } from "date-fns-tz";
-import { escapeHtml, prisma, type User } from "@standup/shared";
+import { prisma, type Project, type Task, type TaskStatus, type User } from "@standup/shared";
 import type { MyContext } from "../context";
-import { MAX_MESSAGE_LENGTH, truncate } from "../utils/text";
+import { MAX_MESSAGE_LENGTH, MAX_TITLE_LENGTH, truncate } from "../utils/text";
 
 /** Быстрые кнопки: не открывают диалог и работают, не прерывая уже начатый. */
 export const taskActions = new Composer<MyContext>();
 export const taskHandlers = new Composer<MyContext>();
 
-const PAGE_SIZE = 8;
+const TASKS_PER_MESSAGE = 8;
 const MAX_LIST_TITLE_LENGTH = 200;
-const NO_PROJECT = "Без проекта";
+const MAX_BUTTON_TITLE_LENGTH = 22;
+const CONTINUATION = "(продолжение)";
 
-async function renderTaskList(user: User, requestedPage: number) {
-  const tasks = await prisma.task.findMany({
-    where: { status: { not: "DONE" }, OR: [{ assigneeId: user.id }, { assigneeId: null, createdById: user.id }] },
-    include: { project: true },
-    orderBy: { createdAt: "asc" },
-  });
-  if (tasks.length === 0) return { text: "У тебя сейчас нет открытых задач 🎉", keyboard: new InlineKeyboard() };
+const STATUS_ICONS: Record<TaskStatus, string> = { TODO: "⚪", IN_PROGRESS: "🔵", BLOCKED: "⛔", DONE: "✅" };
 
-  // Проекты по алфавиту, личные задачи в конце. Сортировка устойчивая, порядок внутри проекта сохраняется
-  tasks.sort((a, b) => {
-    if (a.projectId === b.projectId) return 0;
-    if (!a.project || !b.project) return a.project ? -1 : 1;
-    return a.project.name.localeCompare(b.project.name) || a.project.id.localeCompare(b.project.id);
-  });
+type ListedTask = Task & { project: Project | null };
 
-  const pageCount = Math.ceil(tasks.length / PAGE_SIZE);
-  const page = Math.min(requestedPage, pageCount - 1);
-  const start = page * PAGE_SIZE;
-  const lines: string[] = [];
+/** Свои задачи и созданные собой личные без исполнителя. */
+const ownTasks = (user: User) => ({ OR: [{ assigneeId: user.id }, { assigneeId: null, createdById: user.id }] });
+
+const canManage = (user: User, task: Task) =>
+  user.isAdmin || task.assigneeId === user.id || (task.assigneeId === null && task.createdById === user.id);
+
+function renderTaskList(tasks: ListedTask[], openCount: number, isContinuation: boolean) {
+  const projectName = truncate(tasks[0].project?.name ?? "Без проекта", 100);
+  const lines = [`📂 ${projectName} — открыто: ${openCount}${isContinuation ? ` ${CONTINUATION}` : ""}`];
   const keyboard = new InlineKeyboard();
 
-  tasks.slice(start, start + PAGE_SIZE).forEach((task, index, visible) => {
-    if (index === 0 || visible[index - 1].projectId !== task.projectId) {
-      const icon = task.project ? "📂" : "📋";
-      lines.push(`${lines.length ? "\n" : ""}${icon} <b>${escapeHtml(truncate(task.project?.name ?? NO_PROJECT, 100))}</b>:`);
-    }
-    const number = start + index + 1;
-    lines.push(`${number}. ${escapeHtml(truncate(task.title, MAX_LIST_TITLE_LENGTH))} [${task.status}]`);
+  tasks.forEach((task, index) => {
+    const number = index + 1;
+    lines.push(`${number}. ${STATUS_ICONS[task.status]} ${truncate(task.title, MAX_LIST_TITLE_LENGTH)}`);
     keyboard
-      .text(`✏️ Редактировать ${number}`, `edit_task_${task.id}`)
-      .text(`🗑️ Удалить ${number}`, `delete_task_${task.id}:${page}`).row();
+      .text(`${task.status === "DONE" ? "↩️" : "✅"} ${number}. ${truncate(task.title, MAX_BUTTON_TITLE_LENGTH)}`, `tt_${task.id}`)
+      .text("✏️", `edit_task_${task.id}`)
+      .text("🗑", `delete_task_${task.id}`).row();
   });
-
-  if (page > 0) keyboard.text("⬅️ Назад", `tasks_page_${page - 1}`);
-  if (page < pageCount - 1) keyboard.text("Вперёд ➡️", `tasks_page_${page + 1}`);
-  if (pageCount > 1) lines.push(`\nСтраница ${page + 1} из ${pageCount}, всего задач: ${tasks.length}`);
+  if (tasks.every((task) => task.status === "DONE")) lines.push("\n🎉 Всё из этого списка сделано");
   return { text: lines.join("\n"), keyboard };
 }
 
 export async function showMyTasks(ctx: MyContext) {
-  const { text, keyboard } = await renderTaskList(ctx.user, 0);
-  await ctx.reply(text, { parse_mode: "HTML", reply_markup: keyboard });
+  const tasks = await prisma.task.findMany({
+    where: { status: { not: "DONE" }, ...ownTasks(ctx.user) },
+    include: { project: true },
+    orderBy: { createdAt: "asc" },
+  });
+  if (tasks.length === 0) {
+    await ctx.reply("У тебя сейчас нет открытых задач 🎉");
+    return;
+  }
+
+  const groups = new Map<string | null, ListedTask[]>();
+  for (const task of tasks) groups.set(task.projectId, [...(groups.get(task.projectId) ?? []), task]);
+  // Проекты по алфавиту, личные задачи в конце
+  const sorted = [...groups.values()].sort(([a], [b]) => {
+    if (!a.project || !b.project) return a.project ? -1 : 1;
+    return a.project.name.localeCompare(b.project.name);
+  });
+
+  for (const group of sorted) {
+    for (let start = 0; start < group.length; start += TASKS_PER_MESSAGE) {
+      const { text, keyboard } = renderTaskList(group.slice(start, start + TASKS_PER_MESSAGE), group.length, start > 0);
+      await ctx.reply(text, { reply_markup: keyboard });
+    }
+  }
 }
 
-async function refreshTaskList(ctx: MyContext, page: number) {
-  const { text, keyboard } = await renderTaskList(ctx.user, page);
-  await ctx.editMessageText(text, { parse_mode: "HTML", reply_markup: keyboard }).catch(() => {});
+/** Перерисовывает список, из которого нажали кнопку: состав задач берётся из его клавиатуры. */
+async function refreshTaskList(ctx: MyContext) {
+  const message = ctx.callbackQuery?.message;
+  const ids = (message?.reply_markup?.inline_keyboard ?? []).flatMap(([button]) =>
+    button && "callback_data" in button && button.callback_data.startsWith("tt_") ? [button.callback_data.slice(3)] : []);
+  if (ids.length === 0) return;
+
+  const found = await prisma.task.findMany({ where: { id: { in: ids } }, include: { project: true } });
+  const tasks = ids.flatMap((id) => found.find((task) => task.id === id) ?? []);
+  if (tasks.length === 0) {
+    await ctx.editMessageText("Список пуст").catch(() => {});
+    return;
+  }
+
+  const openCount = await prisma.task.count({
+    where: { projectId: tasks[0].projectId, status: { not: "DONE" }, ...ownTasks(ctx.user) },
+  });
+  const isContinuation = (message?.text ?? "").split("\n")[0].includes(CONTINUATION);
+  const { text, keyboard } = renderTaskList(tasks, openCount, isContinuation);
+  await ctx.editMessageText(text, { reply_markup: keyboard }).catch(() => {});
 }
 
-taskActions.callbackQuery(/^tasks_page_(\d+)$/, async (ctx) => {
-  await ctx.answerCallbackQuery().catch(() => {});
-  await refreshTaskList(ctx, Number(ctx.match[1]));
+taskActions.callbackQuery(/^tt_(.+)$/, async (ctx) => {
+  const task = await prisma.task.findUnique({ where: { id: ctx.match[1] } });
+  if (task && !canManage(ctx.user, task)) {
+    await ctx.answerCallbackQuery("Нет доступа").catch(() => {});
+    return;
+  }
+
+  let answer = "Задача уже удалена";
+  if (task) {
+    const status = task.status === "DONE" ? "TODO" : "DONE";
+    const { count } = await prisma.task.updateMany({ where: { id: task.id }, data: { status } });
+    if (count > 0) answer = status === "DONE" ? "✅ Выполнено" : "↩️ Вернул в работу";
+  }
+  await ctx.answerCallbackQuery(answer).catch(() => {});
+  await refreshTaskList(ctx);
 });
 
-taskActions.callbackQuery(/^delete_task_([^:]+)(?::(\d+))?$/, async (ctx) => {
-  const [, id, page] = ctx.match;
-  const { count } = await prisma.task.deleteMany({ where: { id } });
-  await ctx.answerCallbackQuery(count > 0 ? "Задача удалена" : "Задача уже удалена").catch(() => {});
-  // Без номера страницы кнопка из старого сообщения, где была одна задача
-  if (page === undefined) await ctx.deleteMessage().catch(() => {});
-  else await refreshTaskList(ctx, Number(page));
+taskActions.callbackQuery(/^delete_task_(.+)$/, async (ctx) => {
+  const task = await prisma.task.findUnique({ where: { id: ctx.match[1] } });
+  if (!task) {
+    await ctx.answerCallbackQuery("Задача уже удалена").catch(() => {});
+    return;
+  }
+  await ctx.answerCallbackQuery().catch(() => {});
+  await ctx.reply(`Удалить задачу «${truncate(task.title, MAX_TITLE_LENGTH)}»?`, {
+    reply_markup: new InlineKeyboard().text("✅ Да, удалить", `dtc_${task.id}`).text("↩️ Нет", `dtn_${task.id}`),
+  });
+});
+
+taskActions.callbackQuery(/^dtc_(.+)$/, async (ctx) => {
+  const task = await prisma.task.findUnique({ where: { id: ctx.match[1] } });
+  if (task && !canManage(ctx.user, task)) {
+    await ctx.answerCallbackQuery("Нет доступа").catch(() => {});
+    return;
+  }
+  const { count } = await prisma.task.deleteMany({ where: { id: ctx.match[1] } });
+  await ctx.answerCallbackQuery(count > 0 ? "Задача удалена" : "Уже удалена").catch(() => {});
+  await ctx.deleteMessage().catch(() => {});
+});
+
+taskActions.callbackQuery(/^dtn_/, async (ctx) => {
+  await ctx.answerCallbackQuery("Отменено").catch(() => {});
+  await ctx.deleteMessage().catch(() => {});
 });
 
 taskActions.callbackQuery(/^ack_task_(.+)$/, async (ctx) => {
