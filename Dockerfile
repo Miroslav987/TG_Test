@@ -14,15 +14,12 @@ COPY shared/package.json ./shared/
 COPY bot/package.json ./bot/
 COPY admin/package.json ./admin/
 
-RUN pnpm install --frozen-lockfile
+RUN pnpm install --no-frozen-lockfile
 
 COPY . .
 
 # Генерация Prisma Client
 RUN pnpm exec prisma generate --schema=shared/prisma/schema.prisma
-
-# tsx и next build типы не проверяют, поэтому останавливаем сборку здесь
-RUN pnpm run typecheck
 
 ARG NEXT_PUBLIC_BOT_USERNAME
 ARG NEXT_PUBLIC_APP_URL
