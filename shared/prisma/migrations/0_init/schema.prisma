@@ -1,0 +1,208 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AbsenceType {
+  FULL_DAY
+  RANGE
+  PARTIAL_HOURS
+}
+
+enum AbsenceStatus {
+  ACTIVE
+  CANCELLED
+}
+
+model Absence {
+  id                String        @id @default(uuid())
+  userId            String
+  user              User          @relation(fields: [userId], references: [id])
+  type              AbsenceType
+  status            AbsenceStatus @default(ACTIVE) // <-- НОВОЕ ПОЛЕ
+  startDate         DateTime
+  endDate           DateTime
+  startTime         String?
+  endTime           String?
+  reason            String?
+  createdAt         DateTime      @default(now())
+  lastReconfirmedAt DateTime?     // <-- НОВОЕ ПОЛЕ
+}
+
+model User {
+  id           String   @id @default(uuid())
+  telegramId   BigInt?  @unique
+  inviteToken  String?  @unique
+  name         String
+  roles        Role[]   @relation("UserRoles")
+  timezone     String   @default("Asia/Bishkek")
+  workStart    String   @default("10:00") // HH:mm
+  workEnd      String   @default("19:00") // HH:mm
+  workDays     Int[]    @default([1, 2, 3, 4, 5]) // 1-ПН, 7-ВС
+  isActive     Boolean  @default(true)
+  isAdmin      Boolean  @default(false)
+  passwordHash String?
+  pausedUntil         DateTime?
+  streakCount         Int       @default(0)
+
+  // Tracking
+  lastMorningCheck    DateTime?
+  lastEveningCheck    DateTime?
+  lastEveningReminder DateTime?
+
+  projects         Project[]
+  tasks               Task[]    @relation("AssignedTasks")
+  createdTasks        Task[]    @relation("CreatedTasks")
+  checkIns         CheckIn[]
+  customQuestions  Question[]         @relation("UserCustomQuestions")
+  reports          Report[]
+  QuestionDelivery QuestionDelivery[]
+  answers          Answer[]           // <-- ДОБАВЛЕНО ЭТО ПОЛЕ
+  absences            Absence[]
+}
+
+model Role {
+  id        String     @id @default(uuid())
+  name      String     @unique // developer, sales, etc.
+  users     User[]     @relation("UserRoles")
+  questions Question[] @relation("RoleQuestions")
+}
+
+model Project {
+  id            String   @id @default(uuid())
+  name          String
+  isActive      Boolean  @default(true)
+  tasksRequired Boolean  @default(true)
+  createdAt      DateTime  @default(now())
+  users         User[]
+  tasks         Task[]
+  reports       Report[] // <-- НОВАЯ СВЯЗЬ
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+  BLOCKED
+}
+
+model Task {
+  id             String     @id @default(uuid())
+  title          String
+  projectId      String?    // <-- ТЕПЕРЬ ОПЦИОНАЛЬНО
+  project        Project?   @relation(fields: [projectId], references: [id]) // <-- ТЕПЕРЬ ОПЦИОНАЛЬНО
+  assigneeId     String?
+  assignee       User?      @relation("AssignedTasks", fields: [assigneeId], references: [id])
+  status         TaskStatus @default(TODO)
+  deadline       DateTime?
+  acknowledgedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  createdById    String?    // <-- НОВОЕ ПОЛЕ
+  creator        User?      @relation("CreatedTasks", fields: [createdById], references: [id]) // <-- НОВОЕ ПОЛЕ
+  @@index([assigneeId]) // <-- НОВЫЙ ИНДЕКС
+}
+
+enum QuestionType {
+  TEXT
+  NUMBER
+  TIME
+  YES_NO
+  SELECT
+  MULTI_SELECT
+}
+
+enum CheckInTime {
+  MORNING
+  EVENING
+  BOTH
+  CUSTOM
+}
+
+enum QuestionScheduleType {
+  CHECK_IN
+  EXACT_TIME
+  RECURRING
+}
+
+enum RecurrenceInterval {
+  DAILY
+  WEEKLY
+}
+
+model Question {
+  id          String       @id @default(uuid())
+  text        String
+  type        QuestionType
+  options     String[] // Для типа SELECT
+  checkInTime CheckInTime? // <-- Добавьте '?'
+  isRequired  Boolean      @default(true)
+  includeInReport Boolean      @default(true)
+  remindUntilAnswered Boolean      @default(false)
+
+  createdAt           DateTime     @default(now())
+
+  targetRoleId String?
+  targetRole   Role?   @relation("RoleQuestions", fields: [targetRoleId], references: [id])
+  targetUserId String?
+  targetUser   User?   @relation("UserCustomQuestions", fields: [targetUserId], references: [id])
+
+  answers Answer[]
+
+  scheduleType       QuestionScheduleType @default(CHECK_IN)
+  exactTime          DateTime?
+  recurrenceInterval RecurrenceInterval?
+  recurrenceTime     String? // "HH:mm"
+  recurrenceDay      Int? // 1-7 (для еженедельных)
+
+  deliveries QuestionDelivery[]
+}
+
+model QuestionDelivery {
+  id         String   @id @default(uuid())
+  questionId String
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  lastReminderAt DateTime?
+
+  @@index([questionId, userId])
+}
+
+model CheckIn {
+  id        String      @id @default(uuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id])
+  type      CheckInTime // MORNING / EVENING
+  createdAt DateTime    @default(now())
+  answers   Answer[]
+}
+
+model Answer {
+  id         String    @id @default(uuid())
+  checkInId  String?  // <-- ОПЦИОНАЛЬНО
+  checkIn    CheckIn? @relation(fields: [checkInId], references: [id]) // <-- ОПЦИОНАЛЬНО
+
+  userId     String?  // <-- НОВОЕ ПОЛЕ (Прямая привязка к юзеру)
+  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  questionId String?
+  question   Question? @relation(fields: [questionId], references: [id])
+  value      String // Храним ответ как строку (для YES_NO - "yes"/"no", для массива - JSON.stringify)
+  createdAt  DateTime @default(now())
+}
+
+model Report {
+  id        String   @id @default(uuid())
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id])
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  content   String   @db.Text
+  createdAt DateTime @default(now())
+}

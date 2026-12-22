@@ -1,5 +1,5 @@
 "use server";
-import { prisma, sendTelegramMessage } from "@standup/shared";
+import { escapeHtml, prisma, sendTelegramMessage } from "@standup/shared";
 import { revalidatePath } from "next/cache";
 
 export async function createProject(formData: FormData) {
@@ -23,7 +23,7 @@ export async function addUserToProject(formData: FormData) {
     if (user?.telegramId) {
       await sendTelegramMessage(
         user.telegramId,
-        `📂 Тебя добавили в проект «*${project.name}*»`
+        `📂 Тебя добавили в проект «<b>${escapeHtml(project.name)}</b>»`
       );
     }
     
@@ -52,7 +52,7 @@ export async function createTask(formData: FormData) {
     const deadlineText = newTask.deadline ? new Date(newTask.deadline).toLocaleDateString('ru-RU') : 'не указан';
     
     // ИЗМЕНЁН ФОРМАТ СООБЩЕНИЯ
-    const notifyText = `📌 *Вам назначена новая задача*\n${newTask.title}\n\nОт: Администратор (через сайт)\nПроект: ${newTask.project?.name || "Без проекта"}\nСрок: ${deadlineText}`;
+    const notifyText = `📌 <b>Вам назначена новая задача</b>\n${escapeHtml(newTask.title)}\n\nОт: Администратор (через сайт)\nПроект: ${escapeHtml(newTask.project?.name || "Без проекта")}\nСрок: ${deadlineText}`;
     
     try {
       await sendTelegramMessage(

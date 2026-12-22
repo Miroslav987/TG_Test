@@ -52,6 +52,12 @@ console.log(1);
         </div>
       )}
 
+      {error === 'config' && (
+        <div className="mb-6 p-3 bg-red-50 text-red-700 rounded text-sm">
+          Вход не настроен на сервере. Сообщите администратору системы.
+        </div>
+      )}
+
       <div className="flex justify-center min-h-[40px]" ref={containerRef} />
     </div>
   );

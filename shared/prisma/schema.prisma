@@ -46,7 +46,8 @@ model User {
   isActive     Boolean  @default(true)
   isAdmin      Boolean  @default(false)
   passwordHash String?
-  pausedUntil         DateTime?
+  pausedUntil         DateTime? // Только ручная /pause. Отсутствия проверяются отдельно, по модели Absence
+  botBlockedAt        DateTime? // Telegram вернул 403: не пишем, пока человек сам не вернётся
   streakCount         Int       @default(0)
 
   // Tracking
@@ -170,6 +171,7 @@ model QuestionDelivery {
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt  DateTime @default(now())
   lastReminderAt DateTime?
+  reminderCount  Int      @default(0)
 
   @@index([questionId, userId])
 }
@@ -205,4 +207,11 @@ model Report {
   user      User?    @relation(fields: [userId], references: [id])
   content   String   @db.Text
   createdAt DateTime @default(now())
+}
+
+// Сессии и незаконченные диалоги бота, чтобы они переживали перезапуск
+model BotState {
+  key       String   @id // "session:<chatId>" или "conversation:<chatId>"
+  value     Bytes
+  updatedAt DateTime @updatedAt
 }

@@ -1,29 +1,43 @@
+const SEND_TIMEOUT_MS = 15_000;
+
+/** Адрес Bot API. Переопределяется для собственного Bot API сервера и для тестов. */
+export function getTelegramApiRoot(): string {
+  return process.env.TELEGRAM_API_ROOT || "https://api.telegram.org";
+}
+
+/** Экранирует пользовательские данные для сообщений с `parse_mode: "HTML"`. */
+export function escapeHtml(text: string): string {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+/**
+ * Отправляет сообщение в разметке HTML. Все подставляемые данные нужно пропускать
+ * через `escapeHtml`. Не бросает ошибок: возвращает, доставлено ли сообщение.
+ */
 export async function sendTelegramMessage(
   telegramId: bigint | string | number,
-  text: string,
+  html: string,
   keyboard?: { text: string; callback_data: string }[][]
-) {
+): Promise<boolean> {
   try {
-    const body: any = {
-      chat_id: telegramId.toString(),
-      text,
-      parse_mode: "Markdown",
-    };
-
-    if (keyboard && keyboard.length > 0) {
-      body.reply_markup = { inline_keyboard: keyboard };
-    }
-
-    const response = await fetch(`https://api.telegram.org/bot${process.env.BOT_TOKEN}/sendMessage`, {
+    const response = await fetch(`${getTelegramApiRoot()}/bot${process.env.BOT_TOKEN}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify({
+        chat_id: telegramId.toString(),
+        text: html,
+        parse_mode: "HTML",
+        ...(keyboard?.length ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+      }),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
 
     if (!response.ok) {
       console.warn("Telegram API Warning:", await response.text());
     }
+    return response.ok;
   } catch (error) {
     console.error("Failed to send Telegram message:", error);
+    return false;
   }
 }

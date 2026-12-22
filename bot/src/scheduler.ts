@@ -1,198 +1,245 @@
-import { Bot, InlineKeyboard } from "grammy";
-import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
-import { startOfDay } from "date-fns";
-import { MyContext, prisma, getMainMenuKeyboard } from "./index";
+import { InlineKeyboard, type Api } from "grammy";
+import { prisma, startOfDayInTz, toDateStr, type Absence, type Question, type User } from "@standup/shared";
+import { getMainMenuKeyboard } from "./menu";
+import { markBotBlocked } from "./services/notify";
+import { formatAbsence } from "./utils/absences";
+import {
+  findCurrentAbsence, getDueSince, isEveningReminderTime, isMorningCheckInTime, isWorkingTime, questionAppliesTo,
+} from "./utils/schedule";
+import { isBlockedError } from "./utils/telegramErrors";
+import { MAX_MESSAGE_LENGTH, truncate } from "./utils/text";
 
-function timeToMinutes(timeStr: string) {
-  const [h, m] = timeStr.split(':').map(Number);
-  return h * 60 + m;
+const TICK_MS = 60 * 1000;
+const REMINDER_INTERVAL_MS = 3 * 60 * 60 * 1000;
+const MAX_REMINDERS = 3;
+
+type ScheduledUser = User & { roles: { id: string }[]; absences: Absence[] };
+
+/**
+ * Отправляет с отметкой в базе. Отметка ставится до отправки, чтобы сбой между
+ * ними не дал повторных сообщений, и снимается, если отправить не удалось: тогда
+ * следующий проход попробует снова.
+ */
+async function deliver(mark: () => Promise<() => Promise<unknown>>, send: () => Promise<unknown>): Promise<void> {
+  const unmark = await mark();
+  try {
+    await send();
+  } catch (error) {
+    await unmark();
+    throw error;
+  }
 }
 
-export function startScheduler(bot: Bot<MyContext>) {
-  console.log("⏱ Тикер-планировщик запущен...");
+/** Ошибка одного сообщения не мешает остальным. Блокировку бота пробрасываем: писать дальше незачем. */
+async function attempt(label: string, user: User, action: () => Promise<unknown>): Promise<void> {
+  try {
+    await action();
+  } catch (error) {
+    if (isBlockedError(error)) throw error;
+    console.error(`Планировщик: «${label}» для ${user.id} не выполнено:`, error);
+  }
+}
 
-  setInterval(async () => {
-    try {
-      const users = await prisma.user.findMany({ 
-        where: { isActive: true, telegramId: { not: null } },
-        include: { roles: true }
+async function reconfirmAbsence(api: Api, user: ScheduledUser, absence: Absence, now: Date) {
+  const { lastReconfirmedAt } = absence;
+  if (lastReconfirmedAt && toDateStr(lastReconfirmedAt, user.timezone) === toDateStr(now, user.timezone)) return;
+
+  const setMark = (value: Date | null) =>
+    prisma.absence.updateMany({ where: { id: absence.id }, data: { lastReconfirmedAt: value } });
+  const keyboard = new InlineKeyboard()
+    .text("✅ Да, актуально", `absence_yes_${absence.id}`).row()
+    .text("❌ Уже не актуально", `absence_no_${absence.id}`);
+  await deliver(
+    async () => {
+      await setMark(now);
+      return () => setMark(lastReconfirmedAt);
+    },
+    () => api.sendMessage(
+      Number(user.telegramId),
+      `Ты указывал(а), что не будешь работать ${formatAbsence(absence, user.timezone)} — это всё ещё актуально?`,
+      { reply_markup: keyboard },
+    ),
+  );
+}
+
+async function sendMorningCheckIn(api: Api, user: ScheduledUser, now: Date) {
+  const { lastMorningCheck } = user;
+  if (lastMorningCheck && lastMorningCheck >= startOfDayInTz(now, user.timezone)) return;
+
+  const setMark = (value: Date | null) =>
+    prisma.user.update({ where: { id: user.id }, data: { lastMorningCheck: value } });
+  const chatId = Number(user.telegramId);
+  await deliver(
+    async () => {
+      await setMark(now);
+      return () => setMark(lastMorningCheck);
+    },
+    async () => {
+      await api.sendMessage(chatId, "🌅 Доброе утро! Время планировать рабочий день.", {
+        reply_markup: getMainMenuKeyboard(user.isAdmin),
       });
-      const now = new Date();
-      
-      const scheduledQuestions = await prisma.question.findMany({
-        where: { scheduleType: { in: ["EXACT_TIME", "RECURRING"] } }
+      await api.sendMessage(chatId, "👇 Нажми кнопку ниже, чтобы начать чек-ин:", {
+        reply_markup: new InlineKeyboard().text("📝 Начать план", "start_morning"),
       });
+    },
+  );
+}
 
-      for (const user of users) {
-        const currentDay = parseInt(formatInTimeZone(now, user.timezone, 'i')); 
-        const currentTimeStr = formatInTimeZone(now, user.timezone, 'HH:mm');
-        const todayStr = formatInTimeZone(now, user.timezone, 'yyyy-MM-dd');
-        
-        const userStartOfToday = fromZonedTime(`${todayStr} 00:00:00`, user.timezone);
+async function hasActivityToday(userId: string, startOfToday: Date): Promise<boolean> {
+  const [checkIns, completedTasks, answers] = await Promise.all([
+    prisma.checkIn.count({ where: { userId, type: "EVENING", createdAt: { gte: startOfToday } } }),
+    prisma.task.count({
+      where: {
+        status: "DONE",
+        updatedAt: { gte: startOfToday },
+        OR: [{ assigneeId: userId }, { assigneeId: null, createdById: userId }],
+      },
+    }),
+    prisma.answer.count({ where: { userId, createdAt: { gte: startOfToday } } }),
+  ]);
+  return checkIns + completedTasks + answers > 0;
+}
 
-        // ==========================================
-        // 0. АКТУАЛИЗАЦИЯ ОТСУТСТВИЙ
-        // ==========================================
-        const activeAbsences = await prisma.absence.findMany({
-          where: { userId: user.id, status: "ACTIVE", type: { in: ["FULL_DAY", "RANGE"] } }
-        });
+async function sendEveningReminder(api: Api, user: ScheduledUser, now: Date) {
+  const startOfToday = startOfDayInTz(now, user.timezone);
+  const { lastEveningReminder } = user;
+  if (lastEveningReminder && lastEveningReminder >= startOfToday) return;
 
-        for (const abs of activeAbsences) {
-          const startStr = formatInTimeZone(abs.startDate, user.timezone, 'yyyy-MM-dd');
-          const endStr = formatInTimeZone(abs.endDate, user.timezone, 'yyyy-MM-dd');
-          if (todayStr >= startStr && todayStr <= endStr) {
-            const lastReconfStr = abs.lastReconfirmedAt ? formatInTimeZone(abs.lastReconfirmedAt, user.timezone, 'yyyy-MM-dd') : null;
-            if (lastReconfStr !== todayStr) {
-              await prisma.absence.update({ where: { id: abs.id }, data: { lastReconfirmedAt: now } });
-              const dateText = startStr === endStr ? startStr : `${startStr} – ${endStr}`;
-              const kb = new InlineKeyboard().text("✅ Да, актуально", `absence_yes_${abs.id}`).row().text("❌ Уже не актуально", `absence_no_${abs.id}`);
-              await bot.api.sendMessage(Number(user.telegramId), `Ты указывал(а), что не будешь работать ${dateText} — это всё ещё актуально?`, { reply_markup: kb });
-            }
-          }
-        }
+  const setMark = (value: Date | null) =>
+    prisma.user.update({ where: { id: user.id }, data: { lastEveningReminder: value } });
+  if (await hasActivityToday(user.id, startOfToday)) {
+    await setMark(now);
+    return;
+  }
 
-        // ПРОПУСК ЕСЛИ ПОЛЬЗОВАТЕЛЬ НА ПАУЗЕ
-        if (user.pausedUntil && user.pausedUntil > now) continue;
+  const keyboard = new InlineKeyboard()
+    .text("📊 Заполнить отчет", "start_evening").row()
+    .text("🚫 Ничего не делал(а)", "nothing_done");
+  await deliver(
+    async () => {
+      await setMark(now);
+      return () => setMark(lastEveningReminder);
+    },
+    () => api.sendMessage(
+      Number(user.telegramId),
+      "🔔 Напоминание: ты забыл заполнить вечерний отчёт! Пожалуйста, удели минутку.",
+      { reply_markup: keyboard },
+    ),
+  );
+}
 
-        // ==========================================
-        // 1. СТАНДАРТНЫЕ УТРЕННИЕ И ВЕЧЕРНИЕ ЧЕК-ИНЫ
-        // ==========================================
-        if (user.workDays.includes(currentDay)) {
-          
-          const ENABLE_MORNING = process.env.ENABLE_MORNING_CHECKIN === "true";
-          
-          if (ENABLE_MORNING && currentTimeStr >= user.workStart && (!user.lastMorningCheck || user.lastMorningCheck < userStartOfToday)) {
-            await prisma.user.update({ where: { id: user.id }, data: { lastMorningCheck: now } });
-            await bot.api.sendMessage(Number(user.telegramId), "🌅 Доброе утро! Время планировать рабочий день.", { reply_markup: getMainMenuKeyboard(user.isAdmin) });
-            await bot.api.sendMessage(Number(user.telegramId), "👇 Нажми кнопку ниже, чтобы начать чек-ин:", { reply_markup: { inline_keyboard: [[{ text: "📝 Начать план", callback_data: "start_morning" }]] } });
-          }
+// Текст вопроса пишут люди, поэтому отправляем его без parse_mode: разметка в нём не сломает доставку
+function sendQuestion(api: Api, user: User, question: Question, title: string) {
+  return api.sendMessage(Number(user.telegramId), truncate(`${title}\n\n${question.text}`, MAX_MESSAGE_LENGTH), {
+    reply_markup: new InlineKeyboard().text("📝 Ответить", `ans_custom_${question.id}`),
+  });
+}
 
-          // ВЕЧЕРНЕЕ НАПОМИНАНИЕ (Единственное вечернее сообщение)
-          const currentMins = timeToMinutes(currentTimeStr);
-          const endMins = timeToMinutes(user.workEnd);
-          if (currentMins >= endMins + 60 && (!user.lastEveningReminder || user.lastEveningReminder < userStartOfToday)) {
-            await prisma.user.update({ where: { id: user.id }, data: { lastEveningReminder: now } });
+async function sendDueQuestion(api: Api, user: ScheduledUser, question: Question, now: Date) {
+  const since = getDueSince(question, user.timezone, now);
+  if (!since) return;
 
-            const checkInExists = await prisma.checkIn.findFirst({ where: { userId: user.id, type: "EVENING", createdAt: { gte: userStartOfToday } } });
-            const completedTasksToday = await prisma.task.count({
-              where: { 
-                status: "DONE", 
-                updatedAt: { gte: userStartOfToday },
-                OR: [
-                  { assigneeId: user.id },
-                  { assigneeId: null, createdById: user.id }
-                ]
-              }
-            });
-            const answersToday = await prisma.answer.count({
-              where: { userId: user.id, createdAt: { gte: userStartOfToday } }
-            });
+  const target = { questionId: question.id, userId: user.id };
+  const delivered = await prisma.questionDelivery.count({ where: { ...target, createdAt: { gte: since } } });
+  if (delivered > 0) return;
 
-            // Напоминаем только если ВСЕ три условия соблюдены
-            if (!checkInExists && completedTasksToday === 0 && answersToday === 0) {
-              const kb = new InlineKeyboard()
-                .text("📊 Заполнить отчет", "start_evening").row()
-                .text("🚫 Ничего не делал(а)", "nothing_done");
+  await deliver(
+    async () => {
+      const { id } = await prisma.questionDelivery.create({ data: { ...target, createdAt: now } });
+      return () => prisma.questionDelivery.deleteMany({ where: { id } });
+    },
+    () => sendQuestion(api, user, question, "🔔 Новый опрос:"),
+  );
+}
 
-              await bot.api.sendMessage(Number(user.telegramId), "🔔 Напоминание: ты забыл заполнить вечерний отчёт! Пожалуйста, удели минутку.", 
-                { reply_markup: kb });
-            }
-          }
-        }
+async function remindAboutQuestion(api: Api, user: ScheduledUser, question: Question, now: Date) {
+  const target = { questionId: question.id, userId: user.id };
+  const delivery = await prisma.questionDelivery.findFirst({ where: target, orderBy: { createdAt: "desc" } });
+  if (!delivery || delivery.reminderCount >= MAX_REMINDERS) return;
 
-        // ==========================================
-        // 2. КАСТОМНЫЕ ВОПРОСЫ
-        // ==========================================
-        for (const q of scheduledQuestions) {
-          const appliesToUser = 
-            q.targetUserId === user.id || 
-            (q.targetRoleId && user.roles.some(r => r.id === q.targetRoleId)) ||
-            (!q.targetUserId && !q.targetRoleId);
+  const lastSentAt = delivery.lastReminderAt ?? delivery.createdAt;
+  if (now.getTime() - lastSentAt.getTime() < REMINDER_INTERVAL_MS) return;
+  if (await prisma.answer.count({ where: { ...target, createdAt: { gte: delivery.createdAt } } })) return;
 
-          if (!appliesToUser) continue;
+  const { lastReminderAt, reminderCount } = delivery;
+  const setMark = (data: { lastReminderAt: Date | null; reminderCount: number }) =>
+    prisma.questionDelivery.updateMany({ where: { id: delivery.id }, data });
+  await deliver(
+    async () => {
+      await setMark({ lastReminderAt: now, reminderCount: reminderCount + 1 });
+      return () => setMark({ lastReminderAt, reminderCount });
+    },
+    () => sendQuestion(api, user, question, "🔔 Напоминание! Вы не ответили на опрос:"),
+  );
+}
 
-          let shouldAsk = false;
+async function processUser(api: Api, user: ScheduledUser, questions: Question[], now: Date) {
+  if (user.pausedUntil && user.pausedUntil > now) return;
 
-          if (q.scheduleType === "EXACT_TIME" && q.exactTime) {
-            if (now >= q.exactTime) shouldAsk = true;
-          } 
-          else if (q.scheduleType === "RECURRING") {
-            if (q.recurrenceInterval === "DAILY" && q.recurrenceTime === currentTimeStr) {
-              shouldAsk = true;
-            } else if (q.recurrenceInterval === "WEEKLY" && q.recurrenceDay === currentDay && q.recurrenceTime === currentTimeStr) {
-              shouldAsk = true;
-            }
-          }
-
-          if (shouldAsk) {
-            const recent = q.scheduleType === "RECURRING" ? new Date(now.getTime() - 12 * 60 * 60 * 1000) : new Date(0);
-            const deliveryCount = await prisma.questionDelivery.count({
-              where: { questionId: q.id, userId: user.id, createdAt: { gte: recent } }
-            });
-
-            if (deliveryCount === 0) {
-              await prisma.questionDelivery.create({ data: { questionId: q.id, userId: user.id } });
-              
-              const kb = new InlineKeyboard().text("📝 Ответить", `ans_custom_${q.id}`);
-              await bot.api.sendMessage(
-                Number(user.telegramId), 
-                `🔔 *Новый опрос:*\n\n${q.text}`, 
-                { reply_markup: kb, parse_mode: "Markdown" }
-              );
-            }
-          }
-        }
-
-        // ==========================================
-        // 3. НАПОМИНАНИЯ О НЕОТВЕЧЕННЫХ ВОПРОСАХ
-        // ==========================================
-        for (const q of scheduledQuestions) {
-          if (!q.remindUntilAnswered) continue;
-
-          const appliesToUser = 
-            q.targetUserId === user.id || 
-            (q.targetRoleId && user.roles.some(r => r.id === q.targetRoleId)) ||
-            (!q.targetUserId && !q.targetRoleId);
-
-          if (!appliesToUser) continue;
-
-          const lastDelivery = await prisma.questionDelivery.findFirst({
-            where: { questionId: q.id, userId: user.id },
-            orderBy: { createdAt: 'desc' }
-          });
-
-          if (lastDelivery) {
-            const hasAnswer = await prisma.answer.findFirst({
-              where: {
-                userId: user.id,
-                questionId: q.id,
-                createdAt: { gte: lastDelivery.createdAt }
-              }
-            });
-
-            if (!hasAnswer) {
-              const baseTime = lastDelivery.lastReminderAt || lastDelivery.createdAt;
-              const ageMs = now.getTime() - baseTime.getTime();
-
-              if (ageMs >= 3 * 60 * 60 * 1000) { 
-                await prisma.questionDelivery.update({
-                  where: { id: lastDelivery.id },
-                  data: { lastReminderAt: now }
-                });
-
-                const kb = new InlineKeyboard().text("📝 Ответить", `ans_custom_${q.id}`);
-                await bot.api.sendMessage(
-                  Number(user.telegramId), 
-                  `🔔 *Напоминание! Вы не ответили на опрос:*\n\n${q.text}`, 
-                  { reply_markup: kb, parse_mode: "Markdown" }
-                );
-              }
-            }
-          }
-        }
-      }
-    } catch (error) {
-      console.error("Ошибка в планировщике:", error);
+  const absence = findCurrentAbsence(user.absences, user.timezone, now);
+  if (absence) {
+    if (isWorkingTime(user, now)) {
+      await attempt("актуальность отсутствия", user, () => reconfirmAbsence(api, user, absence, now));
     }
-  }, 60 * 1000);
+    return;
+  }
+
+  if (process.env.ENABLE_MORNING_CHECKIN === "true" && isMorningCheckInTime(user, now)) {
+    await attempt("утренний чек-ин", user, () => sendMorningCheckIn(api, user, now));
+  }
+  if (isEveningReminderTime(user, now)) {
+    await attempt("вечернее напоминание", user, () => sendEveningReminder(api, user, now));
+  }
+
+  const canRemind = isWorkingTime(user, now);
+  for (const question of questions) {
+    if (!questionAppliesTo(question, user)) continue;
+    await attempt(`опрос ${question.id}`, user, () => sendDueQuestion(api, user, question, now));
+    if (canRemind && question.remindUntilAnswered) {
+      await attempt(`напоминание об опросе ${question.id}`, user, () => remindAboutQuestion(api, user, question, now));
+    }
+  }
+}
+
+/** Один проход планировщика по всем сотрудникам. */
+export async function runSchedulerTick(api: Api, now = new Date()): Promise<void> {
+  const [users, questions] = await Promise.all([
+    prisma.user.findMany({
+      where: { isActive: true, telegramId: { not: null }, botBlockedAt: null },
+      include: { roles: true, absences: { where: { status: "ACTIVE" } } },
+    }),
+    prisma.question.findMany({ where: { scheduleType: { in: ["EXACT_TIME", "RECURRING"] } } }),
+  ]);
+
+  for (const user of users) {
+    try {
+      await processUser(api, user, questions, now);
+    } catch (error) {
+      if (isBlockedError(error)) {
+        console.warn(`Планировщик: ${user.id} заблокировал бота, больше не пишем`);
+        await markBotBlocked(user.telegramId!).catch((e) => console.error(e));
+      } else {
+        console.error(`Планировщик: ошибка для пользователя ${user.id}:`, error);
+      }
+    }
+  }
+}
+
+/** Запускает проходы раз в минуту. Возвращает функцию остановки. */
+export function startScheduler(api: Api): () => Promise<void> {
+  let current: Promise<void> | null = null;
+
+  const timer = setInterval(() => {
+    // Долгий проход не должен пересекаться со следующим, иначе возможны дубли
+    if (current) return;
+    current = runSchedulerTick(api)
+      .catch((error) => console.error("Ошибка в планировщике:", error))
+      .finally(() => { current = null; });
+  }, TICK_MS);
+
+  console.log("⏱ Планировщик запущен");
+  return async () => {
+    clearInterval(timer);
+    await current;
+  };
 }

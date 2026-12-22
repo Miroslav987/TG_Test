@@ -1,133 +1,113 @@
-import { Conversation } from "@grammyjs/conversations";
 import { InlineKeyboard } from "grammy";
-import { MyContext, prisma, MENU_TRIGGERS } from "../index";
-import { sendTelegramMessage } from "@standup/shared";
-import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
-import { recalculateUserPause, formatAbsence, parseAbsenceWithGemini, CANCEL_WORDS } from "../utils/absences";
+import { escapeHtml, prisma, toDateStr } from "@standup/shared";
+import type { DialogContext, MyConversation } from "../context";
+import { notifyAdmins } from "../services/notify";
+import {
+  formatDraft, isCancelWord, parseAbsenceWithGemini, shiftDraft, toAbsenceData, toDraft, validateAbsence,
+  type AbsenceValidation,
+} from "../utils/absences";
+import { askButtons, confirm, deleteMessage, waitForText } from "../utils/dialog";
+import { MAX_QUESTION_LENGTH } from "../utils/text";
+
+export interface ManageAbsenceArgs {
+  /** smart: изменение по уже написанному тексту `smartText` */
+  action: "resched" | "edit" | "del" | "smart";
+  absenceId: string;
+  smartText?: string;
+}
 
 export async function manageAbsenceConversation(
-  conversation: Conversation<MyContext>, 
-  ctx: MyContext,
-  data: { action: string, absenceId: string, smartText?: string }
+  conversation: MyConversation,
+  ctx: DialogContext,
+  { action, absenceId, smartText }: ManageAbsenceArgs,
 ) {
-  const { action, absenceId, smartText } = data;
-  
-  const absence = await conversation.external(() => 
-    prisma.absence.findUnique({ where: { id: absenceId }, include: { user: true } })
-  );
+  const absence = await conversation.external(() =>
+    prisma.absence.findUnique({ where: { id: absenceId }, include: { user: true } }));
 
   if (!absence || absence.status !== "ACTIVE") {
     await ctx.reply("Это меню уже неактуально (отсутствие удалено или завершено).");
     return;
   }
 
-  const oldDesc = formatAbsence(absence, "Asia/Bishkek");
-  const todayStr = formatInTimeZone(new Date(), "Asia/Bishkek", "yyyy-MM-dd");
+  const { user } = absence;
+  const userName = escapeHtml(user.name);
+  const current = toDraft(absence, user.timezone);
+  const oldDescription = formatDraft(current);
 
-  // === УДАЛЕНИЕ ===
   if (action === "del") {
-    const kb = new InlineKeyboard().text("✅ Удалить", "yes").text("❌ Отмена", "no");
-    const msg = await ctx.reply(`Точно удалить отсутствие (${oldDesc})?`, { reply_markup: kb });
-    const resp = await conversation.waitForCallbackQuery(["yes", "no"]);
-    try { await resp.answerCallbackQuery(); } catch(e){}
-    await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
+    if (!(await confirm(conversation, ctx, `Точно удалить отсутствие (${oldDescription})?`, "✅ Удалить"))) return;
+    await conversation.external(() =>
+      prisma.absence.updateMany({ where: { id: absenceId }, data: { status: "CANCELLED" } }));
+    await ctx.reply("✅ Отсутствие удалено, возвращаю расписание.");
+    await conversation.external(() =>
+      notifyAdmins(`↩️ <b>${userName}</b> отменил(а) ранее заявленное отсутствие (было: ${oldDescription}).`));
+    return;
+  }
 
-    if (resp.match === "yes") {
-      await conversation.external(async () => {
-        await prisma.absence.update({ where: { id: absence.id }, data: { status: "CANCELLED" } });
-        await recalculateUserPause(absence.userId);
-      });
-      await ctx.reply("✅ Отсутствие удалено, возвращаю расписание.");
-      const admins = await conversation.external(() => prisma.user.findMany({ where: { isAdmin: true, isActive: true, telegramId: { not: null } } }));
-      for (const admin of admins) {
-        await conversation.external(() => sendTelegramMessage(admin.telegramId!, `↩️ *${absence.user.name}* отменил(а) ранее заявленное отсутствие (было: ${oldDesc}).`));
-      }
-    } else {
+  let userInput = action === "smart" ? smartText : undefined;
+  let shiftDays = 0;
+
+  if (action === "resched") {
+    const keyboard = new InlineKeyboard()
+      .text("+1 день", "shift_1").text("+1 неделя", "shift_7").row()
+      .text("Указать даты", "custom").row()
+      .text("❌ Отмена", "cancel");
+    const choice = await askButtons(conversation, ctx, `На какие даты перенести?\nБыло: ${oldDescription}`, keyboard);
+    if (choice === "cancel") {
       await ctx.reply("❌ Отменено.");
+      return;
     }
-    return;
+    if (choice.startsWith("shift_")) shiftDays = Number(choice.replace("shift_", ""));
   }
 
-  // === ПЕРЕНОС ИЛИ ИЗМЕНЕНИЕ ===
-  let userInput = smartText;
+  if (!userInput && !shiftDays) {
+    await ctx.reply(action === "resched"
+      ? "Напиши новые даты (или напиши «отмена»):"
+      : "Напиши, что изменить (например, «добавить время с 14 до 16» или «на весь день»):\n(или напиши «отмена»)");
+    userInput = await waitForText(conversation, ctx, MAX_QUESTION_LENGTH);
+    if (isCancelWord(userInput)) {
+      await ctx.reply("❌ Отменено.");
+      return;
+    }
+  }
 
-  if (!userInput) {
-    if (action === "resched") {
-      const kb = new InlineKeyboard().text("+1 день", "shift_1d").text("+1 неделя", "shift_1w").row()
-        .text("Указать даты", "custom").row().text("❌ Отмена", "cancel");
-      const msg = await ctx.reply(`На какие даты перенести?\nБыло: ${oldDesc}`, { reply_markup: kb });
-      const resp = await conversation.waitForCallbackQuery(["shift_1d", "shift_1w", "custom", "cancel"]);
-      try { await resp.answerCallbackQuery(); } catch(e){}
-      await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-
-      if (resp.match === "cancel") { await ctx.reply("❌ Отменено."); return; }
-      if (resp.match === "shift_1d") userInput = "сдвинь на 1 день вперёд";
-      if (resp.match === "shift_1w") userInput = "сдвинь на 1 неделю вперёд";
-      if (resp.match === "custom") {
-        await ctx.reply("Напиши новые даты (или напиши «отмена»):");
-        const txt = await conversation.waitFor("message:text");
-        if (MENU_TRIGGERS.includes(txt.message!.text) || CANCEL_WORDS.includes(txt.message!.text.toLowerCase())) { await ctx.reply("❌ Отменено."); return; }
-        userInput = txt.message!.text;
+  const now = new Date(await conversation.now());
+  let result: AbsenceValidation;
+  if (shiftDays) {
+    result = validateAbsence(shiftDraft(current, shiftDays), toDateStr(now, user.timezone));
+  } else {
+    const waitMessage = await ctx.reply("⏳ Применяю изменения...");
+    result = await conversation.external(async () => {
+      try {
+        return await parseAbsenceWithGemini(userInput!, now, user.timezone, current);
+      } catch (error) {
+        console.warn("Не удалось разобрать изменение отсутствия:", error);
+        return { ok: false, reason: "UNCLEAR" } as const;
       }
-    } else if (action === "edit") {
-      await ctx.reply("Напиши, что изменить (например, «добавить время с 14 до 16» или «на весь день»):\n(или напиши «отмена»)");
-      const txt = await conversation.waitFor("message:text");
-      if (MENU_TRIGGERS.includes(txt.message!.text) || CANCEL_WORDS.includes(txt.message!.text.toLowerCase())) { await ctx.reply("❌ Отменено."); return; }
-      userInput = txt.message!.text;
-    }
-  }
-
-  // Парсинг новых данных через Gemini
-  const msgWait = await ctx.reply("⏳ Применяю изменения...");
-  let parsedData: any = null;
-  try {
-    const rawAbsence = { type: absence.type, startDate: formatInTimeZone(absence.startDate, "Asia/Bishkek", 'yyyy-MM-dd'), endDate: formatInTimeZone(absence.endDate, "Asia/Bishkek", 'yyyy-MM-dd'), startTime: absence.startTime, endTime: absence.endTime, reason: absence.reason };
-    parsedData = await conversation.external(() => parseAbsenceWithGemini(userInput!, todayStr, rawAbsence));
-  } catch (e) {
-    await ctx.api.deleteMessage(ctx.chat!.id, msgWait.message_id).catch(() => {});
-    await ctx.reply("Не понял, как применить изменения. Попробуй ещё раз.");
-    return;
-  }
-  await ctx.api.deleteMessage(ctx.chat!.id, msgWait.message_id).catch(() => {});
-
-  if (!parsedData || parsedData.error) {
-    await ctx.reply("Не понял, как применить изменения. Попробуй ещё раз.");
-    return;
-  }
-
-  if (parsedData.startDate < todayStr) {
-    await ctx.reply("Эта дата уже прошла. Перенос отменён.");
-    return;
-  }
-
-  const sDate = fromZonedTime(`${parsedData.startDate} 00:00:00`, "Asia/Bishkek");
-  const eDate = fromZonedTime(`${parsedData.endDate} 00:00:00`, "Asia/Bishkek");
-  const newDesc = formatAbsence({ ...parsedData, startDate: sDate, endDate: eDate }, "Asia/Bishkek");
-
-  const confKb = new InlineKeyboard().text("✅ Перенести", "yes").text("❌ Отмена", "no");
-  const confMsg = await ctx.reply(`Было: ${oldDesc}\nСтанет: ${newDesc}`, { reply_markup: confKb });
-  
-  const cResp = await conversation.waitForCallbackQuery(["yes", "no"]);
-  try { await cResp.answerCallbackQuery(); } catch(e){}
-  await ctx.api.deleteMessage(ctx.chat!.id, confMsg.message_id).catch(() => {});
-
-  if (cResp.match === "no") {
-    await ctx.reply("❌ Отменено.");
-    return;
-  }
-
-  await conversation.external(async () => {
-    await prisma.absence.update({
-      where: { id: absence.id },
-      data: { type: parsedData.type, startDate: sDate, endDate: eDate, startTime: parsedData.startTime, endTime: parsedData.endTime }
     });
-    await recalculateUserPause(absence.userId);
-  });
-
-  await ctx.reply(`Перенёс: ${newDesc} 👌`);
-
-  const admins = await conversation.external(() => prisma.user.findMany({ where: { isAdmin: true, isActive: true, telegramId: { not: null } } }));
-  for (const admin of admins) {
-    await conversation.external(() => sendTelegramMessage(admin.telegramId!, `🏖 *${absence.user.name}* изменил(а) отсутствие.\nБыло: ${oldDesc}\nСтало: ${newDesc}`));
+    await deleteMessage(ctx, waitMessage.message_id);
   }
+
+  if (!result.ok) {
+    await ctx.reply(result.reason === "PAST"
+      ? "Эта дата уже прошла. Перенос отменён."
+      : "Не понял, как применить изменения. Попробуй ещё раз.");
+    return;
+  }
+
+  const newDescription = formatDraft(result.draft);
+  if (!(await confirm(conversation, ctx, `Было: ${oldDescription}\nСтанет: ${newDescription}`, "✅ Изменить"))) return;
+
+  // Причину модель может потерять, поэтому без новой оставляем прежнюю
+  const data = { ...toAbsenceData(result.draft, user.timezone), reason: result.draft.reason ?? current.reason };
+  const { count } = await conversation.external(() =>
+    prisma.absence.updateMany({ where: { id: absenceId, status: "ACTIVE" }, data }));
+  if (count === 0) {
+    await ctx.reply("Это отсутствие уже отменено, менять нечего.");
+    return;
+  }
+
+  await ctx.reply(`Готово: ${newDescription} 👌`);
+  await conversation.external(() =>
+    notifyAdmins(`🏖 <b>${userName}</b> изменил(а) отсутствие.\nБыло: ${oldDescription}\nСтало: ${newDescription}`));
 }

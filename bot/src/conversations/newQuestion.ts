@@ -1,188 +1,117 @@
-import { Conversation } from "@grammyjs/conversations";
 import { InlineKeyboard } from "grammy";
-import { MyContext, prisma } from "../index";
-import { MENU_TRIGGERS } from "../index";
 import { formatInTimeZone } from "date-fns-tz";
+import { prisma, type Prisma, type QuestionType } from "@standup/shared";
+import type { DialogContext, MyConversation } from "../context";
+import { askButtons, pickOne, waitForText } from "../utils/dialog";
+import { normalizeTime } from "../utils/schedule";
+import { MAX_QUESTION_LENGTH } from "../utils/text";
 
-export async function newQuestionConversation(conversation: Conversation<MyContext>, ctx: MyContext) {
-  const user = await conversation.external(() => 
-    prisma.user.findUnique({ where: { telegramId: ctx.from?.id } })
-  );
-  
-  if (!user?.isAdmin) {
+const CANCEL = "cancel_flow";
+const MAX_OPTIONS = 50;
+
+export async function newQuestionConversation(conversation: MyConversation, ctx: DialogContext) {
+  const user = await conversation.external((outer) => outer.user);
+  if (!user.isAdmin) {
     await ctx.reply("⛔ Эта команда доступна только администраторам.");
     return;
   }
 
-  // 1. Текст вопроса
-  await ctx.reply("Текст вопроса?\n(или напиши /menu, чтобы отменить)");
-  const textCtx = await conversation.waitFor("message:text");
-  if (MENU_TRIGGERS.includes(textCtx.message.text)) {
-    await ctx.reply("Отменил текущее действие. Нажми на кнопку ещё раз, чтобы начать заново 👆");
-    return;
-  }
-  const text = textCtx.message.text.trim();
+  const ask = async (text: string, keyboard: InlineKeyboard): Promise<string | null> => {
+    const choice = await askButtons(conversation, ctx, text, keyboard.row().text("❌ Отмена", CANCEL));
+    if (choice !== CANCEL) return choice;
+    await ctx.reply("❌ Отменено.");
+    return null;
+  };
+  const askYesNo = (text: string) => ask(text, new InlineKeyboard().text("Да", "yes").text("Нет", "no"));
 
-  // 2. Тип ответа
-  const typeKb = new InlineKeyboard()
+  await ctx.reply("Текст вопроса?\n(или напиши /menu, чтобы отменить)");
+  const text = await waitForText(conversation, ctx, MAX_QUESTION_LENGTH);
+
+  const type = await ask("Тип ответа?", new InlineKeyboard()
     .text("Текст", "TEXT").text("Число", "NUMBER").row()
     .text("Да-Нет", "YES_NO").text("Один вариант", "SELECT").row()
-    .text("Несколько вариантов", "MULTI_SELECT").row()
-    .text("❌ Отмена", "cancel_flow");
-    
-  const typeMsg = await ctx.reply("Тип ответа?", { reply_markup: typeKb });
-  const typeCtx = await conversation.waitForCallbackQuery(["TEXT", "NUMBER", "YES_NO", "SELECT", "MULTI_SELECT", "cancel_flow"]);
-  const type = typeCtx.match;
-  try { await typeCtx.answerCallbackQuery(); } catch (e) {}
-  await ctx.api.deleteMessage(ctx.chat!.id, typeMsg.message_id).catch(() => {});
-
-  if (type === "cancel_flow") {
-    await ctx.reply("❌ Отменено.");
-    return;
-  }
+    .text("Несколько вариантов", "MULTI_SELECT"));
+  if (!type) return;
 
   let options: string[] = [];
   if (type === "SELECT" || type === "MULTI_SELECT") {
     await ctx.reply("Введите варианты ответа через запятую:\n(или напиши /menu, чтобы отменить)");
-    const optCtx = await conversation.waitFor("message:text");
-    if (MENU_TRIGGERS.includes(optCtx.message.text)) {
-      await ctx.reply("Отменил текущее действие.");
-      return;
+    while (true) {
+      const input = await waitForText(conversation, ctx, MAX_QUESTION_LENGTH);
+      options = [...new Set(input.split(",").map((option) => option.trim()).filter(Boolean))];
+      if (options.length >= 2 && options.length <= MAX_OPTIONS) break;
+      await ctx.reply(`Нужно от 2 до ${MAX_OPTIONS} разных вариантов через запятую, например: Да, Нет, Не знаю`);
     }
-    options = optCtx.message.text.split(",").map((s: string) => s.trim()).filter(Boolean);
   }
 
-  // 3. Расписание
-  const schedKb = new InlineKeyboard()
+  const schedule = await ask("Когда отправлять?", new InlineKeyboard()
     .text("Сейчас (разово)", "EXACT_TIME").row()
     .text("Каждый день в это же время", "DAILY").row()
-    .text("Каждую неделю в этот день и время", "WEEKLY").row()
-    .text("❌ Отмена", "cancel_flow");
-    
-  const schedMsg = await ctx.reply("Когда отправлять?", { reply_markup: schedKb });
-  const schedCtx = await conversation.waitForCallbackQuery(["EXACT_TIME", "DAILY", "WEEKLY", "cancel_flow"]);
-  const scheduleChoice = schedCtx.match;
-  try { await schedCtx.answerCallbackQuery(); } catch (e) {}
-  await ctx.api.deleteMessage(ctx.chat!.id, schedMsg.message_id).catch(() => {});
+    .text("Каждую неделю в этот день и время", "WEEKLY"));
+  if (!schedule) return;
 
-  if (scheduleChoice === "cancel_flow") {
-    await ctx.reply("❌ Отменено.");
-    return;
-  }
-
-  let scheduleType: "EXACT_TIME" | "RECURRING" = "RECURRING";
-  let exactTime: Date | null = null;
-  let recurrenceInterval: "DAILY" | "WEEKLY" | null = null;
-  let recurrenceTime: string | null = null;
-  let recurrenceDay: number | null = null;
-
-  if (scheduleChoice === "EXACT_TIME") {
-    scheduleType = "EXACT_TIME";
-    exactTime = new Date();
-  } else {
-    scheduleType = "RECURRING";
-    recurrenceInterval = scheduleChoice as "DAILY" | "WEEKLY";
-    
+  let recurrence: Pick<Prisma.QuestionUncheckedCreateInput, "recurrenceInterval" | "recurrenceTime" | "recurrenceDay"> = {};
+  if (schedule === "DAILY" || schedule === "WEEKLY") {
     await ctx.reply("Во сколько? (например 09:00)\n(или напиши /menu, чтобы отменить)");
-    const timeCtx = await conversation.waitFor("message:text");
-    if (MENU_TRIGGERS.includes(timeCtx.message.text)) {
-      await ctx.reply("Отменил текущее действие.");
-      return;
+    let time: string | null = null;
+    while (!time) {
+      time = normalizeTime(await waitForText(conversation, ctx, MAX_QUESTION_LENGTH));
+      if (!time) await ctx.reply("Не понял время. Напиши часы и минуты через двоеточие, например 09:00 или 18:30:");
     }
-    recurrenceTime = timeCtx.message.text.trim();
-    
-    if (recurrenceInterval === "WEEKLY") {
-      recurrenceDay = parseInt(formatInTimeZone(new Date(), "Asia/Bishkek", "i"));
-    }
+    const today = Number(formatInTimeZone(new Date(await conversation.now()), user.timezone, "i"));
+    recurrence = {
+      recurrenceInterval: schedule,
+      recurrenceTime: time,
+      recurrenceDay: schedule === "WEEKLY" ? today : null,
+    };
   }
 
-  // 4. Аудитория
-  const targetKb = new InlineKeyboard()
-    .text("Всем", "GENERAL").text("По роли", "ROLE").text("Одному человеку", "USER").row()
-    .text("❌ Отмена", "cancel_flow");
-    
-  const targetMsg = await ctx.reply("Кому адресовать?", { reply_markup: targetKb });
-  const targetCtx = await conversation.waitForCallbackQuery(["GENERAL", "ROLE", "USER", "cancel_flow"]);
-  const targetTypeStr = targetCtx.match;
-  try { await targetCtx.answerCallbackQuery(); } catch (e) {}
-  await ctx.api.deleteMessage(ctx.chat!.id, targetMsg.message_id).catch(() => {});
-
-  if (targetTypeStr === "cancel_flow") {
-    await ctx.reply("❌ Отменено.");
-    return;
-  }
+  const target = await ask("Кому адресовать?", new InlineKeyboard()
+    .text("Всем", "GENERAL").text("По роли", "ROLE").text("Одному человеку", "USER"));
+  if (!target) return;
 
   let targetRoleId: string | null = null;
   let targetUserId: string | null = null;
-
-  if (targetTypeStr === "ROLE") {
-    const roles = await conversation.external(() => prisma.role.findMany());
-    const rKb = new InlineKeyboard();
-    roles.forEach((r: any) => rKb.text(r.name, `role_${r.id}`).row());
-    rKb.text("❌ Отмена", "cancel_flow");
-    
-    const roleMsg = await ctx.reply("Выберите роль:", { reply_markup: rKb });
-    const rCtx = await conversation.waitForCallbackQuery(/role_.+|cancel_flow/);
-    const data = rCtx.callbackQuery!.data;
-    try { await rCtx.answerCallbackQuery(); } catch (e) {}
-    await ctx.api.deleteMessage(ctx.chat!.id, roleMsg.message_id).catch(() => {});
-
-    if (data === "cancel_flow") {
-      await ctx.reply("❌ Отменено.");
-      return;
-    }
-    targetRoleId = data.replace("role_", "");
-  } 
-  else if (targetTypeStr === "USER") {
-    const users = await conversation.external(() => prisma.user.findMany({ where: { isActive: true } }));
-    const uKb = new InlineKeyboard();
-    users.forEach((u: any) => uKb.text(u.name, `user_${u.id}`).row());
-    uKb.text("❌ Отмена", "cancel_flow");
-    
-    const userMsg = await ctx.reply("Выберите сотрудника:", { reply_markup: uKb });
-    const uCtx = await conversation.waitForCallbackQuery(/user_.+|cancel_flow/);
-    const data = uCtx.callbackQuery!.data;
-    try { await uCtx.answerCallbackQuery(); } catch (e) {}
-    await ctx.api.deleteMessage(ctx.chat!.id, userMsg.message_id).catch(() => {});
-
-    if (data === "cancel_flow") {
-      await ctx.reply("❌ Отменено.");
-      return;
-    }
-    targetUserId = data.replace("user_", "");
+  if (target === "ROLE") {
+    const roles = await conversation.external(() => prisma.role.findMany({ orderBy: { name: "asc" } }));
+    const picked = await pickOne(conversation, ctx, {
+      prompt: "Выберите роль:", items: roles.map(({ id, name }) => ({ id, label: name })),
+    });
+    if (!picked) return;
+    targetRoleId = picked.id;
+  } else if (target === "USER") {
+    const users = await conversation.external(() =>
+      prisma.user.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }));
+    const picked = await pickOne(conversation, ctx, {
+      prompt: "Выберите сотрудника:", items: users.map(({ id, name }) => ({ id, label: name })),
+    });
+    if (!picked) return;
+    targetUserId = picked.id;
   }
 
-  // 5. Флаги и параметры
-  const askYesNo = async (question: string) => {
-    const kb = new InlineKeyboard().text("Да", "yes").text("Нет", "no").row().text("❌ Отмена", "cancel_flow");
-    const msg = await ctx.reply(question, { reply_markup: kb });
-    const r = await conversation.waitForCallbackQuery(["yes", "no", "cancel_flow"]);
-    try { await r.answerCallbackQuery(); } catch (e) {}
-    await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-    return r.match;
-  };
+  const required = await askYesNo("Обязательный вопрос?");
+  if (!required) return;
+  const remind = await askYesNo("Напоминать, пока не ответит?");
+  if (!remind) return;
+  const include = await askYesNo("Включать в сводные отчёты?");
+  if (!include) return;
 
-  const isRequiredResp = await askYesNo("Обязательный вопрос?");
-  if (isRequiredResp === "cancel_flow") { await ctx.reply("❌ Отменено."); return; }
-  const isRequired = isRequiredResp === "yes";
-
-  const remindResp = await askYesNo("Напоминать, пока не ответит?");
-  if (remindResp === "cancel_flow") { await ctx.reply("❌ Отменено."); return; }
-  const remindUntilAnswered = remindResp === "yes";
-
-  const inclResp = await askYesNo("Включать в сводные отчёты?");
-  if (inclResp === "cancel_flow") { await ctx.reply("❌ Отменено."); return; }
-  const includeInReport = inclResp === "yes";
-
-  // 6. Сохранение
-  await conversation.external(() => 
+  await conversation.external(() =>
     prisma.question.create({
       data: {
-        text, type: type as any, options, scheduleType, exactTime, recurrenceInterval, recurrenceTime, 
-        recurrenceDay, targetRoleId, targetUserId, isRequired, remindUntilAnswered, includeInReport
-      }
-    })
-  );
+        text,
+        type: type as QuestionType,
+        options,
+        scheduleType: schedule === "EXACT_TIME" ? "EXACT_TIME" : "RECURRING",
+        exactTime: schedule === "EXACT_TIME" ? new Date() : null,
+        ...recurrence,
+        targetRoleId,
+        targetUserId,
+        isRequired: required === "yes",
+        remindUntilAnswered: remind === "yes",
+        includeInReport: include === "yes",
+      },
+    }));
 
   await ctx.reply("✅ Вопрос создан и будет отправлен по расписанию.");
 }

@@ -10,12 +10,18 @@ export async function GET(request: Request) {
   const searchParams = url.searchParams;
   const baseUrl = process.env.APP_URL || request.url;
 
+  const botToken = process.env.BOT_TOKEN;
+  if (!botToken || !process.env.AUTH_SECRET) {
+    console.error('Вход невозможен: не заданы BOT_TOKEN или AUTH_SECRET');
+    return NextResponse.redirect(new URL('/login?error=config', baseUrl));
+  }
+
   const hash = searchParams.get('hash');
   if (!hash) return NextResponse.redirect(new URL('/login?error=invalid', baseUrl));
 
   const keys = Array.from(searchParams.keys()).filter(k => k !== 'hash').sort();
   const dataCheckString = keys.map(k => `${k}=${searchParams.get(k)}`).join('\n');
-  const secretKey = crypto.createHash('sha256').update(process.env.BOT_TOKEN!).digest();
+  const secretKey = crypto.createHash('sha256').update(botToken).digest();
   const hmac = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
 
   const authDate = Number(searchParams.get('auth_date'));

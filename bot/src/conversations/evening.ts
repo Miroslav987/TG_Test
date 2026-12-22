@@ -1,285 +1,203 @@
-import { Conversation } from "@grammyjs/conversations";
 import { InlineKeyboard } from "grammy";
-import { MyContext, prisma, MENU_TRIGGERS } from "../index";
-import { subDays } from "date-fns";
-import { formatInTimeZone, fromZonedTime } from "date-fns-tz"; 
-import { analyzeEveningReport, transcribeAudio } from "@standup/shared";
+import { analyzeEveningReport, escapeHtml, prisma } from "@standup/shared";
+import type { DialogContext, MyConversation } from "../context";
+import {
+  normalizeAnalysis, saveEveningReport, updateStreak, type DraftAction, type DraftTask,
+} from "../services/eveningReport";
+import { deleteMessage, explainWith, pickOne } from "../utils/dialog";
+import { joinLines, truncate } from "../utils/text";
+import { transcribeVoice } from "../utils/voice";
 
-type DraftTask = {
-  refId: number;
-  originalId?: string;
-  action: "DONE" | "POSTPONE" | "CREATE_DONE" | "CREATE_OPEN";
-  title: string;
-  projectId?: string | null;
+// Telegram принимает до 100 кнопок в сообщении, на задачу уходит две
+const MAX_TASKS_WITH_BUTTONS = 45;
+const MAX_DRAFT_TITLE_LENGTH = 150;
+const MAX_DRAFT_SUMMARY_LENGTH = 800;
+
+const TOGGLED: Record<DraftAction, DraftAction> = {
+  DONE: "POSTPONE",
+  POSTPONE: "DONE",
+  CREATE_DONE: "CREATE_OPEN",
+  CREATE_OPEN: "CREATE_DONE",
 };
+const ICONS: Record<DraftAction, string> = { DONE: "✅", CREATE_DONE: "✅", POSTPONE: "➡️", CREATE_OPEN: "🆕" };
 
-export async function eveningConversation(conversation: Conversation<MyContext>, ctx: MyContext) {
-  const user = await conversation.external(() => 
-    prisma.user.findUnique({ where: { telegramId: ctx.from?.id }, include: { roles: true } })
-  );
-  if (!user) return;
-
-  const openTasks = await conversation.external(() => 
-    prisma.task.findMany({ 
+export async function eveningConversation(conversation: MyConversation, ctx: DialogContext) {
+  const user = await conversation.external((outer) => outer.user);
+  const openTasks = await conversation.external(() =>
+    prisma.task.findMany({
       where: { status: { not: "DONE" }, OR: [{ assigneeId: user.id }, { assigneeId: null, createdById: user.id }] },
-      include: { project: true }
-    })
-  );
-
-  const projects = await conversation.external(() => 
-    prisma.project.findMany({ where: { users: { some: { id: user.id } }, isActive: true } })
-  );
+      include: { project: { select: { name: true } } },
+    }));
+  const projects = await conversation.external(() =>
+    prisma.project.findMany({
+      where: { users: { some: { id: user.id } }, isActive: true },
+      select: { id: true, name: true },
+    }));
 
   let draftTasks: DraftTask[] = [];
-  let summaryText = "";
-  let refCounter = 1;
+  let summary = "";
+  let nextRefId = 1;
+  let draftMessageId: number | undefined;
 
-  // Функция для отрисовки черновика
-  const renderDraft = async (msgToEdit?: number) => {
-    let text = "📋 *Предварительный итог дня:*\n\n";
-    if (draftTasks.length === 0) text += "Пока нет задач.\n";
-    
-    draftTasks.forEach(t => {
-      const icon = (t.action === "DONE" || t.action === "CREATE_DONE") ? "✅" : (t.action === "POSTPONE" ? "➡️" : "🆕");
-      const pName = projects.find(p => p.id === t.projectId)?.name || "Без проекта";
-      text += `${t.refId}. ${icon} [${pName}] ${t.title}\n`;
-    });
-    if (summaryText) text += `\n📝 Итог: ${summaryText}`;
+  const projectName = (id: string | null) =>
+    projects.find((project) => project.id === id)?.name ??
+    openTasks.find((task) => task.projectId === id)?.project?.name ??
+    "Без проекта";
 
-    const kb = new InlineKeyboard();
-    draftTasks.forEach(t => {
-      const toggleAction = (t.action === "DONE" || t.action === "CREATE_DONE") ? "postpone" : "done";
-      const toggleIcon = toggleAction === "postpone" ? "➡️ Перенести" : "✅ Выполнить";
-      kb.text(`🗑 Удалить ${t.refId}`, `draft_del_${t.refId}`).text(`${toggleIcon} ${t.refId}`, `draft_tog_${t.refId}`).row();
-    });
-    kb.text("✅ Всё верно (Сохранить)", "draft_save").row();
-    kb.text("🎙 Добавить ещё (Голос/Текст)", "draft_add").row();
-    kb.text("❌ Отмена", "cancel_flow");
+  const renderDraft = () => {
+    const summaryText = summary ? `\n\n📝 Итог: ${escapeHtml(truncate(summary, MAX_DRAFT_SUMMARY_LENGTH))}` : "";
+    const lines = draftTasks.map((task) =>
+      `${task.refId}. ${ICONS[task.action]} [${escapeHtml(truncate(projectName(task.projectId), 50))}] ` +
+      escapeHtml(truncate(task.title, MAX_DRAFT_TITLE_LENGTH)));
+    const list = lines.length > 0 ? joinLines(lines, 3800 - summaryText.length) : "Пока нет задач.";
 
-    if (msgToEdit) {
-      await ctx.api.editMessageText(ctx.chat!.id, msgToEdit, text, { reply_markup: kb, parse_mode: "Markdown" }).catch(()=>{});
-      return msgToEdit;
-    } else {
-      const sent = await ctx.reply(text, { reply_markup: kb, parse_mode: "Markdown" });
-      return sent.message_id;
+    const keyboard = new InlineKeyboard();
+    for (const task of draftTasks.slice(0, MAX_TASKS_WITH_BUTTONS)) {
+      const isDone = task.action === "DONE" || task.action === "CREATE_DONE";
+      keyboard
+        .text(`🗑 Удалить ${task.refId}`, `draft_del_${task.refId}`)
+        .text(`${isDone ? "➡️ Перенести" : "✅ Выполнить"} ${task.refId}`, `draft_tog_${task.refId}`).row();
     }
+    keyboard
+      .text("✅ Всё верно (Сохранить)", "draft_save").row()
+      .text("🎙 Добавить ещё (Голос/Текст)", "draft_add").row()
+      .text("❌ Отмена", "cancel_flow");
+
+    return {
+      text: `📋 <b>Предварительный итог дня:</b>\n\n${list}${summaryText}`,
+      options: { reply_markup: keyboard, parse_mode: "HTML" as const },
+    };
+  };
+
+  const sendDraft = async () => {
+    const { text, options } = renderDraft();
+    draftMessageId = (await ctx.reply(text, options)).message_id;
+  };
+
+  const removeDraft = async () => {
+    if (draftMessageId) await deleteMessage(ctx, draftMessageId);
+    draftMessageId = undefined;
   };
 
   await ctx.reply("🌆 Рабочий день подошёл к концу. Расскажи голосовым сообщением или текстом, что успел сделать, что переносится на потом и какие новые задачи появились.\n(или нажми /menu для отмены)");
 
-  // ГЛАВНЫЙ ЦИКЛ СБОРА И РЕДАКТИРОВАНИЯ
-  let isEditing = true;
-  let currentDraftMsgId: number | undefined = undefined;
+  while (true) {
+    const input = await conversation.waitUntil(
+      (c) => Boolean(c.message?.text || c.message?.voice) ||
+        (c.callbackQuery?.data !== undefined && c.callbackQuery.message?.message_id === draftMessageId),
+      { otherwise: explainWith("Жду голосовое сообщение или текст. Чтобы отменить, отправь /menu.") },
+    );
 
-  while (isEditing) {
-    // Ждём либо текст/голос, либо клик по кнопкам черновика
-    const inputCtx = await conversation.waitFor(["message:text", "message:voice", "callback_query:data"]);
-
-    // ОБРАБОТКА КНОПОК ЧЕРНОВИКА
-    if (inputCtx.has("callback_query:data")) {
-      const data = inputCtx.callbackQuery.data;
-      try { await inputCtx.answerCallbackQuery(); } catch(e){}
+    if (input.callbackQuery) {
+      const data = input.callbackQuery.data!;
+      await input.answerCallbackQuery().catch(() => {});
 
       if (data === "cancel_flow") {
-        if (currentDraftMsgId) await ctx.api.deleteMessage(ctx.chat!.id, currentDraftMsgId).catch(()=>{});
+        await removeDraft();
         await ctx.reply("❌ Отменено.");
         return;
       }
-      
       if (data === "draft_save") {
-        if (currentDraftMsgId) await ctx.api.editMessageReplyMarkup(ctx.chat!.id, currentDraftMsgId, { reply_markup: undefined }).catch(()=>{});
-        isEditing = false;
+        const saved = await conversation.external(async () => {
+          try {
+            await saveEveningReport(user.id, draftTasks, summary);
+            return true;
+          } catch (error) {
+            console.error("Не удалось сохранить вечерний отчёт:", error);
+            return false;
+          }
+        });
+        if (!saved) {
+          // Запись атомарная, поэтому повторное нажатие не создаст дублей
+          await ctx.reply("Не получилось сохранить отчёт. Черновик на месте, нажми «Сохранить» ещё раз.");
+          continue;
+        }
+        await ctx.api.editMessageReplyMarkup(ctx.chat!.id, draftMessageId!).catch(() => {});
         break;
       }
-
       if (data === "draft_add") {
-        if (currentDraftMsgId) await ctx.api.deleteMessage(ctx.chat!.id, currentDraftMsgId).catch(()=>{});
+        await removeDraft();
         await ctx.reply("Слушаю! Жду голосовое или текст...");
         continue;
       }
 
+      const refId = Number(data.split("_")[2]);
       if (data.startsWith("draft_del_")) {
-        const id = parseInt(data.replace("draft_del_", ""));
-        draftTasks = draftTasks.filter(t => t.refId !== id);
-        currentDraftMsgId = await renderDraft(currentDraftMsgId);
-        continue;
-      }
-
-      if (data.startsWith("draft_tog_")) {
-        const id = parseInt(data.replace("draft_tog_", ""));
-        const task = draftTasks.find(t => t.refId === id);
-        if (task) {
-          if (task.action === "DONE") task.action = "POSTPONE";
-          else if (task.action === "POSTPONE") task.action = "DONE";
-          else if (task.action === "CREATE_DONE") task.action = "CREATE_OPEN";
-          else if (task.action === "CREATE_OPEN") task.action = "CREATE_DONE";
-        }
-        currentDraftMsgId = await renderDraft(currentDraftMsgId);
-        continue;
-      }
-    }
-
-    // ОБРАБОТКА ВВОДА (ГОЛОС / ТЕКСТ)
-    if (inputCtx.message) {
-      if (currentDraftMsgId) {
-        await ctx.api.deleteMessage(ctx.chat!.id, currentDraftMsgId).catch(()=>{});
-        currentDraftMsgId = undefined;
-      }
-
-      if (inputCtx.message.text && MENU_TRIGGERS.includes(inputCtx.message.text)) {
-        await ctx.reply("Отменил чек-ин.");
-        return;
-      }
-
-      const waitMsg = await ctx.reply("⏳ Расшифровываю и анализирую...");
-      let transcript = "";
-
-      if (inputCtx.message.voice) {
-        const file = await inputCtx.getFile();
-        const fileUrl = `https://api.telegram.org/file/bot${process.env.BOT_TOKEN}/${file.file_path}`;
-        try {
-          const audioResp = await conversation.external(() => fetch(fileUrl));
-          const audioBase64 = Buffer.from(await conversation.external(() => audioResp.arrayBuffer())).toString("base64");
-          transcript = await conversation.external(() => transcribeAudio(audioBase64));
-          await ctx.reply(`🎤 Понял: «${transcript}»`);
-        } catch (e) {
-          await ctx.api.deleteMessage(ctx.chat!.id, waitMsg.message_id).catch(()=>{});
-          await ctx.reply("Не смог расшифровать аудио. Попробуй ещё раз или напиши текстом.");
-          continue;
-        }
+        draftTasks = draftTasks.filter((task) => task.refId !== refId);
       } else {
-        transcript = inputCtx.message.text || "";
+        const task = draftTasks.find((item) => item.refId === refId);
+        if (task) task.action = TOGGLED[task.action];
       }
+      const { text, options } = renderDraft();
+      await ctx.api.editMessageText(ctx.chat!.id, draftMessageId!, text, options).catch(() => {});
+      continue;
+    }
 
-      if (!transcript.trim()) continue;
+    await removeDraft();
+    const waitMessage = await ctx.reply("⏳ Расшифровываю и анализирую...");
 
-      // Анализ через ИИ
+    let report = input.message!.text ?? "";
+    if (input.message!.voice) {
       try {
-        const analysis = await conversation.external(() => analyzeEveningReport(transcript, openTasks, projects));
-        
-        // Добавляем в черновик
-        if (summaryText) summaryText += " " + analysis.summary;
-        else summaryText = analysis.summary;
-
-        analysis.markDoneIds?.forEach((id: string) => {
-          const t = openTasks.find(o => o.id === id);
-          if (t && !draftTasks.some(d => d.originalId === id)) {
-            draftTasks.push({ refId: refCounter++, originalId: t.id, action: "DONE", title: t.title, projectId: t.projectId });
-          }
-        });
-
-        analysis.postponeIds?.forEach((id: string) => {
-          const t = openTasks.find(o => o.id === id);
-          if (t && !draftTasks.some(d => d.originalId === id)) {
-            draftTasks.push({ refId: refCounter++, originalId: t.id, action: "POSTPONE", title: t.title, projectId: t.projectId });
-          }
-        });
-
-        analysis.createNewDone?.forEach((t: any) => {
-          draftTasks.push({ refId: refCounter++, action: "CREATE_DONE", title: t.title, projectId: t.projectId });
-        });
-
-        analysis.createNewOpen?.forEach((t: any) => {
-          draftTasks.push({ refId: refCounter++, action: "CREATE_OPEN", title: t.title, projectId: t.projectId });
-        });
-
-        // Обработка неясных задач (Уточнения)
-        if (analysis.unclearTasks && analysis.unclearTasks.length > 0) {
-          for (const unclear of analysis.unclearTasks) {
-            const pkKb = new InlineKeyboard();
-            projects.forEach(p => pkKb.text(p.name, `uc_proj_${p.id}`).row());
-            pkKb.text("🙋 Без проекта", "uc_proj_null").row().text("🗑 Не добавлять", "uc_skip");
-
-            const ucMsg = await ctx.reply(`Не понял, к какому проекту отнести задачу: «${unclear.title}». Выбери:`, { reply_markup: pkKb });
-            const ucResp = await conversation.waitForCallbackQuery(/uc_proj_.+|uc_skip/);
-            try { await ucResp.answerCallbackQuery(); } catch(e){}
-            await ctx.api.deleteMessage(ctx.chat!.id, ucMsg.message_id).catch(()=>{});
-
-            if (ucResp.callbackQuery.data !== "uc_skip") {
-              const pId = ucResp.callbackQuery.data.replace("uc_proj_", "");
-              draftTasks.push({ refId: refCounter++, action: "CREATE_DONE", title: unclear.title, projectId: pId === "null" ? null : pId });
-            }
-          }
-        }
-
-      } catch (e) {
-        console.error("AI Error:", e);
-        await ctx.reply("Произошла ошибка при анализе ИИ. Попробуй описать проще.");
+        const file = await input.getFile();
+        report = await conversation.external(() => transcribeVoice(file.file_path));
+      } catch (error) {
+        await conversation.error("Ошибка расшифровки вечернего отчёта:", error);
+        await deleteMessage(ctx, waitMessage.message_id);
+        await ctx.reply("Не смог расшифровать аудио. Попробуй ещё раз или напиши текстом.");
+        if (draftTasks.length > 0 || summary) await sendDraft();
+        continue;
       }
-
-      await ctx.api.deleteMessage(ctx.chat!.id, waitMsg.message_id).catch(()=>{});
-      currentDraftMsgId = await renderDraft();
+      await ctx.reply(`🎤 Понял: «${truncate(report, 3900)}»`);
     }
+
+    const analysis = await conversation.external(async () => {
+      try {
+        return normalizeAnalysis(await analyzeEveningReport(report, openTasks, projects), openTasks, projects);
+      } catch (error) {
+        console.error("Ошибка анализа вечернего отчёта:", error);
+        return null;
+      }
+    });
+    await deleteMessage(ctx, waitMessage.message_id);
+
+    if (!analysis) {
+      await ctx.reply("Произошла ошибка при анализе ИИ. Попробуй ещё раз или опиши проще.");
+      if (draftTasks.length > 0 || summary) await sendDraft();
+      continue;
+    }
+
+    summary = [summary, analysis.summary].filter(Boolean).join(" ");
+    for (const task of analysis.tasks) {
+      if (task.originalId && draftTasks.some((draft) => draft.originalId === task.originalId)) continue;
+      draftTasks.push({ ...task, refId: nextRefId++ });
+    }
+
+    for (const title of analysis.unclearTitles) {
+      const picked = await pickOne(conversation, ctx, {
+        prompt: `Не понял, к какому проекту отнести задачу: «${title}». Выбери:`,
+        items: projects.map(({ id, name }) => ({ id, label: name })),
+        extra: [{ id: "none", label: "🙋 Без проекта" }, { id: "skip", label: "🗑 Не добавлять" }],
+        cancelable: false,
+      });
+      if (!picked || picked.id === "skip") continue;
+      draftTasks.push({
+        refId: nextRefId++, action: "CREATE_DONE", title, projectId: picked.id === "none" ? null : picked.id,
+      });
+    }
+
+    await sendDraft();
   }
 
-  // === 3. СОХРАНЕНИЕ В БД ===
-  const savingMsg = await ctx.reply("⏳ Сохраняю итоги...");
-
-  const checkIn = await conversation.external(() => 
-    prisma.checkIn.create({ data: { userId: user.id, type: "EVENING" } })
-  );
-
-  if (summaryText) {
-    await conversation.external(() => 
-      prisma.answer.create({ data: { userId: user.id, checkInId: checkIn.id, value: summaryText } })
-    );
-  }
-
-  await conversation.external(async () => {
-    for (const t of draftTasks) {
-      if (t.action === "DONE" && t.originalId) {
-        await prisma.task.update({ where: { id: t.originalId }, data: { status: "DONE" } });
-      } else if (t.action === "CREATE_DONE") {
-        await prisma.task.create({ data: { title: t.title, projectId: t.projectId, assigneeId: user.id, createdById: user.id, status: "DONE" } });
-      } else if (t.action === "CREATE_OPEN") {
-        await prisma.task.create({ data: { title: t.title, projectId: t.projectId, assigneeId: user.id, createdById: user.id, status: "TODO" } });
-      }
-      // POSTPONE ничего не делает с БД, задача просто остаётся открытой
-    }
-  });
-
-  await ctx.api.deleteMessage(ctx.chat!.id, savingMsg.message_id).catch(()=>{});
   await ctx.reply("✨ Итоги дня успешно сохранены! Отдыхай.");
 
-  // --- ПОДСЧЕТ СЕРИИ БЕЗ ПРОПУСКОВ ---
-  try {
-    const now = new Date();
-    const todayStr = formatInTimeZone(now, user.timezone, "yyyy-MM-dd");
-    const startOfToday = fromZonedTime(`${todayStr} 00:00:00`, user.timezone);
-
-    const todayEveningCount = await conversation.external(() => 
-      prisma.checkIn.count({ where: { userId: user.id, type: "EVENING", createdAt: { gte: startOfToday } } })
-    );
-
-    if (todayEveningCount === 1) {
-      let prevDate = now;
-      let prevDayFound = false;
-
-      for (let i = 1; i <= 14; i++) {
-        prevDate = subDays(now, i);
-        const day = parseInt(formatInTimeZone(prevDate, user.timezone, 'i'));
-        if (user.workDays.includes(day)) {
-          prevDayFound = true;
-          break;
-        }
-      }
-
-      if (prevDayFound) {
-        const prevDateString = formatInTimeZone(prevDate, user.timezone, "yyyy-MM-dd");
-        const startOfPrev = fromZonedTime(`${prevDateString} 00:00:00`, user.timezone);
-        const endOfPrev = fromZonedTime(`${prevDateString} 23:59:59`, user.timezone);
-
-        const hasPrevCheckIn = await conversation.external(() => 
-          prisma.checkIn.findFirst({ where: { userId: user.id, type: "EVENING", createdAt: { gte: startOfPrev, lte: endOfPrev } } })
-        );
-
-        const newStreak = hasPrevCheckIn ? user.streakCount + 1 : 1;
-        await conversation.external(() => prisma.user.update({ where: { id: user.id }, data: { streakCount: newStreak } }));
-
-        if (newStreak >= 2) await ctx.reply(`🔥 ${newStreak} дней подряд без пропусков! Красавчик!`);
-      } else {
-        await conversation.external(() => prisma.user.update({ where: { id: user.id }, data: { streakCount: 1 } }));
-      }
+  const streak = await conversation.external(async () => {
+    try {
+      return await updateStreak(user, new Date());
+    } catch (error) {
+      console.error("Не удалось обновить серию:", error);
+      return null;
     }
-  } catch (err) {}
+  });
+  if (streak !== null && streak >= 2) await ctx.reply(`🔥 ${streak} дней подряд без пропусков! Красавчик!`);
 }

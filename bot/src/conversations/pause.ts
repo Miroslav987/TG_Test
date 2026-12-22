@@ -1,56 +1,41 @@
-import { Conversation } from "@grammyjs/conversations";
 import { InlineKeyboard } from "grammy";
-import { MyContext, prisma } from "../index";
-import { MENU_TRIGGERS } from "../index";
 import { addDays } from "date-fns";
+import { formatInTimeZone } from "date-fns-tz";
+import { prisma } from "@standup/shared";
+import type { DialogContext, MyConversation } from "../context";
+import { deleteMessage, explainWith } from "../utils/dialog";
 
-export async function pauseConversation(conversation: Conversation<MyContext>, ctx: MyContext) {
-  const user = await conversation.external(() => 
-    prisma.user.findUnique({ where: { telegramId: ctx.from?.id } })
-  );
-  if (!user) return;
+const MAX_PAUSE_DAYS = 365;
 
-  const kb = new InlineKeyboard().text("❌ Отмена", "cancel_flow");
-  const msg = await ctx.reply("На сколько дней поставить паузу? (просто число)\n(или напиши /menu, чтобы отменить)", { reply_markup: kb });
-  
-  const daysCtx = await conversation.waitFor(["callback_query:data", "message:text"]);
+export async function pauseConversation(conversation: MyConversation, ctx: DialogContext) {
+  const user = await conversation.external((outer) => outer.user);
 
-  if (daysCtx.message?.text && MENU_TRIGGERS.includes(daysCtx.message.text)) {
-    await ctx.reply("Отменил текущее действие. Нажми на кнопку ещё раз, чтобы начать заново 👆");
-    return;
+  const prompt = await ctx.reply("На сколько дней поставить паузу? (просто число)\n(или напиши /menu, чтобы отменить)", {
+    reply_markup: new InlineKeyboard().text("❌ Отмена", "cancel_flow"),
+  });
+
+  let days = 0;
+  while (!days) {
+    const response = await conversation.waitUntil(
+      (c) => Boolean(c.message?.text) || c.callbackQuery?.message?.message_id === prompt.message_id,
+      { otherwise: explainWith("Напиши число дней или нажми «Отмена».") },
+    );
+    if (response.callbackQuery) {
+      await response.answerCallbackQuery().catch(() => {});
+      await deleteMessage(ctx, prompt.message_id);
+      await ctx.reply("❌ Отменено.");
+      return;
+    }
+    const text = response.message!.text!.trim();
+    const value = /^\d+$/.test(text) ? Number(text) : 0;
+    if (value >= 1 && value <= MAX_PAUSE_DAYS) days = value;
+    else await ctx.reply(`Введи число дней от 1 до ${MAX_PAUSE_DAYS}, например 3:`);
   }
 
-  if (daysCtx.callbackQuery?.data === "cancel_flow") {
-    try { await daysCtx.answerCallbackQuery(); } catch (e) {}
-    await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-    await ctx.reply("❌ Отменено.");
-    return;
-  }
+  await deleteMessage(ctx, prompt.message_id);
+  const pausedUntil = addDays(new Date(await conversation.now()), days);
+  await conversation.external(() => prisma.user.update({ where: { id: user.id }, data: { pausedUntil } }));
 
-  if (!daysCtx.has("message:text")) {
-    await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-    await ctx.reply("Не понял. Введи число дней или нажми ❌ Отмена.");
-    return;
-  }
-
-  await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-
-  const daysText = daysCtx.message!.text.trim();
-  const days = parseInt(daysText, 10);
-
-  if (isNaN(days) || days < 1) {
-    await ctx.reply("Введи число дней, например 3. Действие отменено.");
-    return;
-  }
-
-  const pausedUntil = addDays(new Date(), days);
-
-  await conversation.external(() => 
-    prisma.user.update({
-      where: { id: user.id },
-      data: { pausedUntil }
-    })
-  );
-
-  await ctx.reply(`🏖 Ок, до ${pausedUntil.toLocaleDateString('ru-RU')} не буду тебя беспокоить. Вернёшься раньше — напиши /unpause.`);
+  const date = formatInTimeZone(pausedUntil, user.timezone, "dd.MM.yyyy");
+  await ctx.reply(`🏖 Ок, до ${date} не буду тебя беспокоить. Вернёшься раньше — напиши /unpause.`);
 }

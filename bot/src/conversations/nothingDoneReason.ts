@@ -1,32 +1,18 @@
-import { Conversation } from "@grammyjs/conversations";
-import { MyContext, prisma, MENU_TRIGGERS } from "../index";
+import { prisma } from "@standup/shared";
+import type { DialogContext, MyConversation } from "../context";
+import { waitForText } from "../utils/dialog";
+import { MAX_QUESTION_LENGTH } from "../utils/text";
 
-export async function nothingDoneReasonConversation(conversation: Conversation<MyContext>, ctx: MyContext) {
-  const user = await conversation.external(() => 
-    prisma.user.findUnique({ where: { telegramId: ctx.from?.id } })
-  );
-  if (!user) return;
+export async function nothingDoneReasonConversation(conversation: MyConversation, ctx: DialogContext) {
+  const user = await conversation.external((outer) => outer.user);
 
   await ctx.reply("Понял. Можешь коротко написать, почему сегодня не было активности? (или просто напиши \"-\", если без причины)\n(или напиши /menu, чтобы отменить)");
+  const reason = await waitForText(conversation, ctx, MAX_QUESTION_LENGTH);
 
-  const reasonCtx = await conversation.waitFor("message:text");
-
-  if (reasonCtx.message?.text && MENU_TRIGGERS.includes(reasonCtx.message.text)) {
-    await ctx.reply("Отменил текущее действие. Нажми на кнопку ещё раз, чтобы начать заново 👆");
-    return;
-  }
-
-  const reason = reasonCtx.message!.text.trim();
-
-  const checkIn = await conversation.external(() => 
-    prisma.checkIn.create({ data: { userId: user.id, type: "EVENING" } })
-  );
-
-  await conversation.external(() => 
-    prisma.answer.create({ 
-      data: { userId: user.id, checkInId: checkIn.id, value: reason } 
-    })
-  );
+  await conversation.external(() =>
+    prisma.checkIn.create({
+      data: { userId: user.id, type: "EVENING", answers: { create: { userId: user.id, value: reason } } },
+    }));
 
   await ctx.reply("✅ Записал, спасибо. Хорошего вечера.");
 }

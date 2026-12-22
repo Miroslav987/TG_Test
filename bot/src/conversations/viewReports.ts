@@ -1,132 +1,69 @@
-import { Conversation } from "@grammyjs/conversations";
 import { InlineKeyboard } from "grammy";
-import { MyContext, prisma, MENU_TRIGGERS } from "../index";
-import { generateEmployeeReport } from "@standup/shared";
-import { startOfDay, startOfWeek, startOfMonth } from "date-fns";
+import { generateEmployeeReport, getPeriodStart, prisma, type ReportPeriod } from "@standup/shared";
+import type { DialogContext, MyConversation } from "../context";
+import { askButtons, deleteMessage, pickOne } from "../utils/dialog";
+import { MAX_MESSAGE_LENGTH } from "../utils/text";
 
-export async function viewReportsConversation(conversation: Conversation<MyContext>, ctx: MyContext) {
-  const user = await conversation.external(() => 
-    prisma.user.findUnique({ where: { telegramId: ctx.from?.id } })
-  );
-  
-  if (!user?.isAdmin) {
+export async function viewReportsConversation(conversation: MyConversation, ctx: DialogContext) {
+  const admin = await conversation.external((outer) => outer.user);
+  if (!admin.isAdmin) {
     await ctx.reply("⛔ Эта команда доступна только администраторам.");
     return;
   }
 
-  const activeUsers = await conversation.external(() => 
-    prisma.user.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } })
-  );
+  const activeUsers = await conversation.external(() =>
+    prisma.user.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }));
 
-  if (activeUsers.length === 0) {
-    await ctx.reply("В системе пока нет активных сотрудников.");
-    return;
-  }
+  const employee = await pickOne(conversation, ctx, {
+    prompt: "Выбери сотрудника:",
+    items: activeUsers.map(({ id, name }) => ({ id, label: name })),
+  });
+  if (!employee) return;
 
-  let employeeId: string | undefined = undefined;
-  let employeeName = "";
-
-  while (!employeeId) {
-    const userKb = new InlineKeyboard();
-    activeUsers.forEach((u: any) => userKb.text(u.name, `rep_user_${u.id}`).row());
-    userKb.text("❌ Отмена", "cancel_flow");
-
-    const userMsg = await ctx.reply("Выбери сотрудника:", { reply_markup: userKb });
-    const userCtx = await conversation.waitFor(["callback_query:data", "message:text"]);
-
-    if (userCtx.message?.text && MENU_TRIGGERS.includes(userCtx.message.text)) {
-      await ctx.reply("Отменил текущее действие.");
-      return;
-    }
-
-    if (userCtx.callbackQuery?.data === "cancel_flow") {
-      try { await userCtx.answerCallbackQuery(); } catch (e) {}
-      await ctx.api.deleteMessage(ctx.chat!.id, userMsg.message_id).catch(() => {});
-      await ctx.reply("❌ Отменено.");
-      return;
-    }
-
-    if (userCtx.has("callback_query:data")) {
-      employeeId = userCtx.callbackQuery.data.replace("rep_user_", "");
-      employeeName = activeUsers.find((u: any) => u.id === employeeId)?.name || "Сотрудник";
-      try { await userCtx.answerCallbackQuery(); } catch (e) {}
-      await ctx.api.deleteMessage(ctx.chat!.id, userMsg.message_id).catch(() => {});
-    } else if (userCtx.has("message:text")) {
-      await ctx.api.deleteMessage(ctx.chat!.id, userMsg.message_id).catch(() => {});
-      await ctx.reply("Не понял. Выбери сотрудника кнопкой или нажми ❌ Отмена.");
-    }
-  }
-
-  let periodChoice = "";
-  
-  while (!periodChoice) {
-    const periodKb = new InlineKeyboard()
+  const period = await askButtons(
+    conversation, ctx, `Отчёт по ${employee.label} — за какой период?`,
+    new InlineKeyboard()
       .text("Сегодня", "today").row()
       .text("Эта неделя", "week").row()
       .text("Этот месяц", "month").row()
-      .text("❌ Отмена", "cancel_flow");
-
-    const periodMsg = await ctx.reply(`Отчёт по ${employeeName} — за какой период?`, { reply_markup: periodKb });
-    const periodCtx = await conversation.waitFor(["callback_query:data", "message:text"]);
-
-    if (periodCtx.message?.text && MENU_TRIGGERS.includes(periodCtx.message.text)) {
-      await ctx.reply("Отменил текущее действие.");
-      return;
-    }
-
-    if (periodCtx.callbackQuery?.data === "cancel_flow") {
-      try { await periodCtx.answerCallbackQuery(); } catch (e) {}
-      await ctx.api.deleteMessage(ctx.chat!.id, periodMsg.message_id).catch(() => {});
-      await ctx.reply("❌ Отменено.");
-      return;
-    }
-
-    if (periodCtx.has("callback_query:data")) {
-      periodChoice = periodCtx.callbackQuery.data;
-      try { await periodCtx.answerCallbackQuery(); } catch (e) {}
-      await ctx.api.deleteMessage(ctx.chat!.id, periodMsg.message_id).catch(() => {});
-    } else if (periodCtx.has("message:text")) {
-      await ctx.api.deleteMessage(ctx.chat!.id, periodMsg.message_id).catch(() => {});
-      await ctx.reply("Не понял. Выбери период кнопкой или нажми ❌ Отмена.");
-    }
-  }
-
-  const processingMsg = await ctx.reply("⏳ Генерирую отчёт, анализирую чек-ины и задачи... Это может занять несколько секунд.");
-
-  const now = new Date();
-  let startDate: Date;
-  const endDate = now;
-
-  if (periodChoice === "week") {
-    startDate = startOfWeek(now, { weekStartsOn: 1 });
-  } else if (periodChoice === "month") {
-    startDate = startOfMonth(now);
-  } else {
-    startDate = startOfDay(now);
-  }
-
-  const content = await conversation.external(() => 
-    generateEmployeeReport(employeeId!, startDate, endDate)
+      .text("❌ Отмена", "cancel_flow"),
   );
-
-  await conversation.external(() => 
-    prisma.report.create({ data: { userId: employeeId, content } })
-  );
-
-  const MAX_LENGTH = 4000;
-  const chunks = [];
-  for (let i = 0; i < content.length; i += MAX_LENGTH) {
-    chunks.push(content.slice(i, i + MAX_LENGTH));
+  if (period === "cancel_flow") {
+    await ctx.reply("❌ Отменено.");
+    return;
   }
 
-  for (const chunk of chunks) {
+  const waitMessage = await ctx.reply("⏳ Генерирую отчёт, анализирую чек-ины и задачи... Это может занять несколько секунд.");
+
+  // Границы дня считаем в поясе сотрудника, о котором отчёт
+  const { timezone } = activeUsers.find((user) => user.id === employee.id)!;
+  const now = new Date(await conversation.now());
+  const startDate = getPeriodStart(period as ReportPeriod, now, timezone);
+
+  const content = await conversation.external(async () => {
+    try {
+      const report = await generateEmployeeReport(employee.id, startDate, now, timezone);
+      await prisma.report.create({ data: { userId: employee.id, content: report } });
+      return report;
+    } catch (error) {
+      console.error("Не удалось подготовить отчёт:", error);
+      return null;
+    }
+  });
+  await deleteMessage(ctx, waitMessage.message_id);
+
+  if (content === null) {
+    await ctx.reply("Не получилось подготовить отчёт: возможно, сотрудника только что удалили. Попробуй ещё раз.");
+    return;
+  }
+
+  for (let start = 0; start < content.length; start += MAX_MESSAGE_LENGTH) {
+    const chunk = content.slice(start, start + MAX_MESSAGE_LENGTH);
     try {
       await ctx.reply(chunk, { parse_mode: "Markdown" });
-    } catch (e) {
-      console.warn("Ошибка парсинга Markdown от Gemini, отправляю как простой текст:", e);
-      await ctx.reply(chunk); 
+    } catch {
+      // Разметка от модели бывает некорректной, тогда отправляем простым текстом
+      await ctx.reply(chunk);
     }
   }
-
-  await ctx.api.deleteMessage(ctx.chat!.id, processingMsg.message_id).catch(() => {});
 }

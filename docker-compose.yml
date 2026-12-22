@@ -1,3 +1,12 @@
+# Общий образ для миграций, бота и админки
+x-app-build: &app-build
+  context: https://github.com/Miroslav987/TG_Test.git
+  args:
+    NEXT_PUBLIC_BOT_USERNAME: ${NEXT_PUBLIC_BOT_USERNAME}
+    NEXT_PUBLIC_APP_URL: ${APP_URL}
+
+x-database-url: &database-url postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-standup_db}
+
 services:
   # БАЗА ДАННЫХ
   db:
@@ -10,41 +19,60 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
       - standup_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # МИГРАЦИИ: выполняются один раз и завершаются, бот и админка ждут успеха
+  migrate:
+    build: *app-build
+    container_name: standup_migrate
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: node shared/scripts/migrate.mjs
+    environment:
+      DATABASE_URL: *database-url
 
   # TELEGRAM БОТ
   bot:
-    build:
-      context: https://github.com/Miroslav987/TG_Test.git
-      args:
-        NEXT_PUBLIC_BOT_USERNAME: ${NEXT_PUBLIC_BOT_USERNAME}
-        NEXT_PUBLIC_APP_URL: ${APP_URL}
+    build: *app-build
     container_name: standup_bot
     restart: unless-stopped
     depends_on:
-      - db
+      migrate:
+        condition: service_completed_successfully
     command: pnpm --filter bot run start
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-standup_db}
+      DATABASE_URL: *database-url
       BOT_TOKEN: ${BOT_TOKEN}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       APP_URL: ${APP_URL}
+      # Утренний чек-ин: по умолчанию выключен
+      ENABLE_MORNING_CHECKIN: ${ENABLE_MORNING_CHECKIN:-false}
 
   # ПАНЕЛЬ УПРАВЛЕНИЯ (NEXT.JS)
   admin:
-    build:
-      context: https://github.com/Miroslav987/TG_Test.git
-      args:
-        NEXT_PUBLIC_BOT_USERNAME: ${NEXT_PUBLIC_BOT_USERNAME}
-        NEXT_PUBLIC_APP_URL: ${APP_URL}
+    build: *app-build
     container_name: standup_admin
     restart: unless-stopped
     depends_on:
-      - db
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "3000:3000"
-    command: sh -c "pnpm exec prisma db push --schema=shared/prisma/schema.prisma --accept-data-loss && pnpm --filter admin run start"
+    command: pnpm --filter admin run start
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-standup_db}
+      DATABASE_URL: *database-url
+      # BOT_TOKEN нужен для входа через Telegram и уведомлений, GEMINI_API_KEY для отчётов
+      BOT_TOKEN: ${BOT_TOKEN}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      APP_URL: ${APP_URL}
+      # Пояс, в котором админка показывает даты и считает «сегодня»
+      TZ: ${APP_TIMEZONE:-Asia/Bishkek}
       AUTH_SECRET: ${AUTH_SECRET}
       NEXTAUTH_URL: ${APP_URL}
       NEXT_PUBLIC_BOT_USERNAME: ${NEXT_PUBLIC_BOT_USERNAME}

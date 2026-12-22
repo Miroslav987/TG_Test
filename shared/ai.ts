@@ -1,10 +1,10 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { formatInTimeZone } from "date-fns-tz";
 import { prisma } from "./index";
-import { format } from "date-fns";
+import { DEFAULT_TIMEZONE } from "./dates";
+import { getGeminiModel, parseModelJson, REPORT_TIMEOUT_MS } from "./gemini";
 
-export async function generateProjectReport(projectId: string, startDate: Date, endDate: Date) {
-  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
+export async function generateProjectReport(projectId: string, startDate: Date, endDate: Date, timezone = DEFAULT_TIMEZONE) {
+  const model = getGeminiModel({ timeoutMs: REPORT_TIMEOUT_MS });
 
   const project = await prisma.project.findUnique({
     where: { id: projectId },
@@ -62,12 +62,12 @@ export async function generateProjectReport(projectId: string, startDate: Date, 
 
   const safeStandaloneAnswers = standaloneAnswers.map(a => ({
     user: a.user?.name || "Неизвестно",
-    time: a.createdAt.toISOString().split('T')[1].slice(0, 5),
+    time: formatInTimeZone(a.createdAt, timezone, 'HH:mm'),
     question: a.question?.text || "Свободный ответ",
     answer: a.value
   }));
 
-  const header = `📅 Период: ${format(startDate, 'dd.MM.yyyy')} – ${format(endDate, 'dd.MM.yyyy')}\n\n`;
+  const header = `📅 Период: ${formatInTimeZone(startDate, timezone, 'dd.MM.yyyy')} – ${formatInTimeZone(endDate, timezone, 'dd.MM.yyyy')}\n\n`;
 
   if (safeTasks.length === 0 && safeCheckIns.length === 0 && safeStandaloneAnswers.length === 0) {
     return `${header}⚠️ В проекте нет активных задач, а за выбранный период нет ни одного ответа — отчёт не сгенерирован, генерировать не из чего.`;
@@ -99,13 +99,13 @@ export async function generateProjectReport(projectId: string, startDate: Date, 
     const result = await model.generateContent(prompt);
     return `${header}${result.response.text()}`;
   } catch (error) {
+    console.error("Ошибка генерации отчёта:", error);
     return "Не удалось сгенерировать отчет из-за ошибки сервиса AI.";
   }
 }
 
-export async function generateEmployeeReport(userId: string, startDate: Date, endDate: Date) {
-  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
+export async function generateEmployeeReport(userId: string, startDate: Date, endDate: Date, timezone = DEFAULT_TIMEZONE) {
+  const model = getGeminiModel({ timeoutMs: REPORT_TIMEOUT_MS });
 
   const user = await prisma.user.findUnique({
     where: { id: userId },
@@ -143,7 +143,7 @@ export async function generateEmployeeReport(userId: string, startDate: Date, en
   }));
 
   const safeCheckIns = checkIns.map(c => ({
-    date: c.createdAt.toISOString().split('T')[0],
+    date: formatInTimeZone(c.createdAt, timezone, 'yyyy-MM-dd'),
     type: c.type,
     answers: c.answers.map(a => ({
       question: a.question?.text || "Свободный ответ / Итоги",
@@ -152,13 +152,13 @@ export async function generateEmployeeReport(userId: string, startDate: Date, en
   }));
 
   const safeStandaloneAnswers = standaloneAnswers.map(a => ({
-    date: a.createdAt.toISOString().split('T')[0],
-    time: a.createdAt.toISOString().split('T')[1].slice(0, 5),
+    date: formatInTimeZone(a.createdAt, timezone, 'yyyy-MM-dd'),
+    time: formatInTimeZone(a.createdAt, timezone, 'HH:mm'),
     question: a.question?.text || "Свободный ответ",
     answer: a.value
   }));
 
-  const header = `📅 Период: ${format(startDate, 'dd.MM.yyyy')} – ${format(endDate, 'dd.MM.yyyy')}\n🔥 Текущая серия без пропусков: ${user.streakCount} дней\n\n`;
+  const header = `📅 Период: ${formatInTimeZone(startDate, timezone, 'dd.MM.yyyy')} – ${formatInTimeZone(endDate, timezone, 'dd.MM.yyyy')}\n🔥 Текущая серия без пропусков: ${user.streakCount} дней\n\n`;
 
   if (safeTasks.length === 0 && safeCheckIns.length === 0 && safeStandaloneAnswers.length === 0) {
     return `${header}⚠️ У сотрудника нет активных задач и за выбранный период нет ни одного ответа — отчёт не сгенерирован, генерировать не из чего.`;
@@ -189,13 +189,13 @@ export async function generateEmployeeReport(userId: string, startDate: Date, en
     const result = await model.generateContent(prompt);
     return `${header}${result.response.text()}`;
   } catch (error) {
+    console.error("Ошибка генерации отчёта:", error);
     return "Не удалось сгенерировать отчет из-за ошибки сервиса AI.";
   }
 }
 
 export async function transcribeAudio(audioBase64: string): Promise<string> {
-  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model = genAI.getGenerativeModel({ model: "gemini-3.5-flash-lite" });
+  const model = getGeminiModel();
 
   const result = await model.generateContent([
     "Расшифруй это голосовое сообщение в текст на русском языке. Верни ТОЛЬКО расшифрованный текст, без пояснений и кавычек.",
@@ -206,11 +206,7 @@ export async function transcribeAudio(audioBase64: string): Promise<string> {
 }
 
 export async function analyzeEveningReport(text: string, openTasks: any[], projects: any[]) {
-  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
-  const model = genAI.getGenerativeModel({ 
-    model: "gemini-3.5-flash-lite",
-    generationConfig: { responseMimeType: "application/json" } 
-  });
+  const model = getGeminiModel({ json: true });
 
   const safeTasks = openTasks.map(t => ({ id: t.id, title: t.title, project: t.project?.name || "Без проекта" }));
   const safeProjects = projects.map(p => ({ id: p.id, name: p.name }));
@@ -238,5 +234,5 @@ export async function analyzeEveningReport(text: string, openTasks: any[], proje
   `;
 
   const result = await model.generateContent(prompt);
-  return JSON.parse(result.response.text());
+  return parseModelJson(result.response.text());
 }

@@ -1,170 +1,51 @@
-import { Conversation } from "@grammyjs/conversations";
-import { InlineKeyboard } from "grammy";
-import { MyContext, prisma, MENU_TRIGGERS } from "../index";
-import { sendTelegramMessage } from "@standup/shared";
+import { escapeHtml, prisma, sendTelegramMessage } from "@standup/shared";
+import type { DialogContext, MyConversation } from "../context";
+import { pickOne, pickProject, waitForText } from "../utils/dialog";
+import { MAX_TITLE_LENGTH } from "../utils/text";
 
-export async function assignTaskConversation(conversation: Conversation<MyContext>, ctx: MyContext) {
-  const admin = await conversation.external(() => 
-    prisma.user.findUnique({ where: { telegramId: ctx.from?.id } })
-  );
-  
-  if (!admin?.isAdmin) {
+export async function assignTaskConversation(conversation: MyConversation, ctx: DialogContext) {
+  const admin = await conversation.external((outer) => outer.user);
+  if (!admin.isAdmin) {
     await ctx.reply("⛔ Эта команда доступна только администраторам.");
     return;
   }
 
-  // 1. ВЫБОР СОТРУДНИКА (С ПОСТРАНИЧНОСТЬЮ)
-  let assigneeId: string | undefined = undefined;
-  let assigneeName = "";
-  let page = 0;
-  const pageSize = 5;
+  const activeUsers = await conversation.external(() =>
+    prisma.user.findMany({ where: { isActive: true, id: { not: admin.id } }, orderBy: { name: "asc" } }));
+  if (activeUsers.length === 0) {
+    await ctx.reply("В системе нет активных сотрудников для назначения задачи.");
+    return;
+  }
 
-  while (!assigneeId) {
-    const activeUsers = await conversation.external(() => 
-      prisma.user.findMany({ where: { isActive: true, id: { not: admin.id } }, orderBy: { name: 'asc' } })
+  const assignee = await pickOne(conversation, ctx, {
+    prompt: "Кому назначить задачу?",
+    items: activeUsers.map(({ id, name }) => ({ id, label: name })),
+  });
+  if (!assignee) return;
+
+  const projects = await conversation.external(() =>
+    prisma.project.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }));
+  const project = await pickProject(conversation, ctx, "Для какого проекта задача?", projects);
+  if (!project) return;
+
+  await ctx.reply("Напиши текст задачи:\n(или напиши /menu, чтобы отменить)");
+  const title = await waitForText(conversation, ctx, MAX_TITLE_LENGTH);
+
+  const delivered = await conversation.external(async () => {
+    const task = await prisma.task.create({
+      data: { title, projectId: project.id, assigneeId: assignee.id, createdById: admin.id, status: "TODO" },
+      include: { assignee: true },
+    });
+    if (!task.assignee?.telegramId) return false;
+    return sendTelegramMessage(
+      task.assignee.telegramId,
+      `📌 <b>Вам назначена новая задача</b>\n${escapeHtml(title)}\n\nОт: ${escapeHtml(admin.name)}\nПроект: ${escapeHtml(project.name)}`,
+      [[{ text: "✅ Принял", callback_data: `ack_task_${task.id}` }]],
     );
+  });
 
-    if (activeUsers.length === 0) {
-      await ctx.reply("В системе нет активных сотрудников для назначения задачи.");
-      return;
-    }
-
-    const totalPages = Math.ceil(activeUsers.length / pageSize);
-    const currentUsers = activeUsers.slice(page * pageSize, (page + 1) * pageSize);
-
-    const kb = new InlineKeyboard();
-    currentUsers.forEach(u => kb.text(u.name, `assign_${u.id}`).row());
-
-    const navRow = [];
-    if (page > 0) navRow.push(InlineKeyboard.text("⬅️ Назад", `page_${page - 1}`));
-    if (page < totalPages - 1) navRow.push(InlineKeyboard.text("Вперёд ➡️", `page_${page + 1}`));
-    if (navRow.length > 0) kb.row(...navRow);
-
-    // ДОБАВЛЕНО: Кнопка Отмены
-    kb.row().text("❌ Отмена", "cancel_flow");
-
-    const msg = await ctx.reply("Кому назначить задачу?", { reply_markup: kb });
-    const resp = await conversation.waitFor(["callback_query:data", "message:text"]);
-
-    if (resp.message?.text && MENU_TRIGGERS.includes(resp.message.text)) {
-      await ctx.reply("Отменил текущее действие.");
-      return;
-    }
-
-    // ДОБАВЛЕНО: Обработка Отмены
-    if (resp.callbackQuery?.data === "cancel_flow") {
-      try { await resp.answerCallbackQuery(); } catch (e) {}
-      await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-      await ctx.reply("❌ Отменил назначение задачи.");
-      return;
-    }
-
-    if (resp.has("callback_query:data")) {
-      const data = resp.callbackQuery.data;
-      await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-      
-      if (data.startsWith("page_")) {
-        page = parseInt(data.replace("page_", ""));
-        try { await resp.answerCallbackQuery(); } catch (e) {}
-      } else if (data.startsWith("assign_")) {
-        assigneeId = data.replace("assign_", "");
-        assigneeName = activeUsers.find(u => u.id === assigneeId)?.name || "Сотруднику";
-        try { await resp.answerCallbackQuery(); } catch (e) {}
-      }
-    } else if (resp.has("message:text")) {
-      // ДОБАВЛЕНО: Явный ответ на нераспознанный текст
-      await ctx.api.deleteMessage(ctx.chat!.id, msg.message_id).catch(() => {});
-      await ctx.reply("Не понял. Выбери сотрудника кнопкой или нажми ❌ Отмена.");
-    }
-  }
-
-  // 2. ВЫБОР ПРОЕКТА
-  let projectId: string | null | undefined = undefined;
-  let selectedProjectName = "личная";
-
-  while (projectId === undefined) {
-    const projects = await conversation.external(() => prisma.project.findMany({ where: { isActive: true } }));
-    const projectKb = new InlineKeyboard();
-    projects.forEach(p => projectKb.text(p.name, `proj_${p.id}`).row());
-    projectKb.text("🙋 Без проекта (личная задача)", "task_no_project").row();
-    
-    // ДОБАВЛЕНО: Кнопка Отмены
-    projectKb.row().text("❌ Отмена", "cancel_flow");
-    
-    const pMsg = await ctx.reply("Для какого проекта задача?", { reply_markup: projectKb });
-    const projCtx = await conversation.waitFor(["callback_query:data", "message:text"]);
-
-    if (projCtx.message?.text && MENU_TRIGGERS.includes(projCtx.message.text)) return;
-
-    // ДОБАВЛЕНО: Обработка Отмены
-    if (projCtx.callbackQuery?.data === "cancel_flow") {
-      try { await projCtx.answerCallbackQuery(); } catch (e) {}
-      await ctx.api.deleteMessage(ctx.chat!.id, pMsg.message_id).catch(() => {});
-      await ctx.reply("❌ Отменил назначение задачи.");
-      return;
-    }
-
-    if (projCtx.has("callback_query:data")) {
-      const data = projCtx.callbackQuery.data;
-      await ctx.api.deleteMessage(ctx.chat!.id, pMsg.message_id).catch(() => {});
-      
-      if (data === "task_no_project") {
-        projectId = null;
-      } else if (data.startsWith("proj_")) {
-        projectId = data.replace("proj_", "");
-        selectedProjectName = projects.find(p => p.id === projectId)?.name || "личная";
-      }
-      try { await projCtx.answerCallbackQuery(); } catch (e) {}
-    } else if (projCtx.has("message:text")) {
-      await ctx.api.deleteMessage(ctx.chat!.id, pMsg.message_id).catch(() => {});
-      const text = projCtx.message.text.toLowerCase().trim();
-      const matches = projects.filter(p => p.name.toLowerCase().includes(text));
-      
-      if (matches.length === 1) {
-        projectId = matches[0].id;
-        selectedProjectName = matches[0].name;
-      } else {
-        // ДОБАВЛЕНО: Уточняющий текст
-        await ctx.reply("Не нашёл проект. Пожалуйста, выбери кнопкой или нажми ❌ Отмена:");
-      }
-    }
-  }
-
-  // 3. ТЕКСТ ЗАДАЧИ
-  await ctx.reply("Напиши текст задачи:");
-  const taskCtx = await conversation.waitFor("message:text");
-  
-  if (taskCtx.message?.text && MENU_TRIGGERS.includes(taskCtx.message.text)) return;
-  const title = taskCtx.message!.text.trim();
-
-  // 4. СОЗДАНИЕ В БД
-  const newTask = await conversation.external(() => 
-    prisma.task.create({
-      data: { 
-        title, 
-        projectId, 
-        assigneeId, 
-        createdById: admin.id,
-        status: "TODO" 
-      },
-      include: { assignee: true }
-    })
-  );
-
-  let notifyError = false;
-
-  // 5. ОТПРАВКА УВЕДОМЛЕНИЯ ИСПОЛНИТЕЛЮ
-  if (newTask.assignee?.telegramId) {
-    const notifyText = `📌 *Вам назначена новая задача*\n${title}\n\nОт: ${admin.name}\nПроект: ${selectedProjectName}`;
-    const kb = [[{ text: "✅ Принял", callback_data: `ack_task_${newTask.id}` }]];
-    
-    try {
-      await conversation.external(() => sendTelegramMessage(newTask.assignee!.telegramId!, notifyText, kb));
-    } catch (e) {
-      console.warn("Не удалось отправить уведомление исполнителю:", e);
-      notifyError = true;
-    }
-  }
-
-  await ctx.reply(`✅ Задача успешно назначена на ${assigneeName}.${notifyError ? "\n⚠️ *Внимание:* Задача создана, но уведомление не доставлено (возможно, бот заблокирован сотрудником)." : ""}`, { parse_mode: "Markdown" });
+  const warning = delivered
+    ? ""
+    : "\n⚠️ Уведомление не доставлено: сотрудник не привязал Telegram или заблокировал бота.";
+  await ctx.reply(`✅ Задача успешно назначена на ${assignee.label}.${warning}`);
 }
