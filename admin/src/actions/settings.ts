@@ -8,7 +8,7 @@ export async function updateSettings(formData: FormData) {
   await requireAdmin();
   const timezone = text(formData, "timezone");
   const digestTime = normalizeTime(text(formData, "digestTime") ?? "");
-  if (!timezone || safeTimezone(timezone) !== timezone || !digestTime) return;
+  if (!timezone || safeTimezone(timezone) !== timezone || !digestTime) return "Проверь часовой пояс и время сводки.";
   const data = { timezone, digestTime, digestEnabled: formData.get("digestEnabled") === "on" };
   await prisma.settings.upsert({ where: { id: SETTINGS_ID }, create: { id: SETTINGS_ID, ...data }, update: data });
   revalidatePath("/", "layout");

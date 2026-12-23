@@ -1,9 +1,16 @@
-import { formatDeadline, isOverdue } from "@standup/shared/dates";
+import { CalendarClock, Flame } from "lucide-react";
+import { deadlineToStr, formatDeadline, isOverdue, shiftDateStr } from "@standup/shared/dates";
 
 /** `today` — сегодняшняя дата `yyyy-MM-dd` в поясе того, кому показываем. */
 export default function DeadlineBadge({ task, today }: { task: { deadline: Date | null; status: string }; today: string }) {
   if (!task.deadline) return null;
-  return isOverdue(task, today)
-    ? <span className="text-xs text-red-600 font-medium">🔥 Просрочено, срок {formatDeadline(task.deadline)}</span>
-    : <span className="text-xs text-gray-500">📅 Срок: {formatDeadline(task.deadline)}</span>;
+  const date = formatDeadline(task.deadline);
+  if (isOverdue(task, today)) {
+    return <span className="badge bg-blocked-soft text-blocked-ink"><Flame />Просрочено, срок был {date}</span>;
+  }
+  const day = deadlineToStr(task.deadline);
+  if (task.status !== "DONE" && (day === today || day === shiftDateStr(today, 1))) {
+    return <span className="badge bg-warn-soft text-warn-ink"><CalendarClock />{day === today ? "Срок сегодня" : "Срок завтра"}</span>;
+  }
+  return <span className="badge px-0 text-muted font-normal"><CalendarClock />Срок {date}</span>;
 }

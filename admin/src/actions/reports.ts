@@ -5,7 +5,7 @@ import {
 } from "@standup/shared";
 import { revalidatePath } from "next/cache";
 import { requireAdmin, requireManager } from "../lib/auth";
-import { text } from "../lib/form";
+import { NOT_AVAILABLE, text } from "../lib/form";
 
 /** Границы периода в указанном поясе. */
 function parseDates(formData: FormData, timezone: string) {
@@ -25,7 +25,7 @@ function parseDates(formData: FormData, timezone: string) {
 export async function generateAndSaveReport(formData: FormData) {
   const user = await requireManager();
   const projectId = text(formData, "projectId");
-  if (!projectId || !managesProject(user, projectId)) return;
+  if (!projectId || !managesProject(user, projectId)) return NOT_AVAILABLE;
 
   const { timezone } = await getSettings();
   const { startDate, endDate } = parseDates(formData, timezone);
@@ -40,7 +40,7 @@ export async function generateAndSaveEmployeeReport(formData: FormData) {
   await requireAdmin();
   const userId = text(formData, "userId");
   const employee = userId ? await prisma.user.findUnique({ where: { id: userId } }) : null;
-  if (!employee) return;
+  if (!employee) return NOT_AVAILABLE;
 
   const timezone = safeTimezone(employee.timezone);
   const { startDate, endDate } = parseDates(formData, timezone);

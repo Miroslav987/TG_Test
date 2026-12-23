@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { CircleAlert, LoaderCircle } from "lucide-react";
 
 const SDK_URL = "https://telegram.org/js/telegram-web-app.js";
 const DEFAULT_PAGE = "/my-tasks";
@@ -64,8 +65,10 @@ export default function WebAppPage() {
   }, []);
 
   return (
-    <p className="min-h-[60vh] flex items-center justify-center text-center text-gray-600 px-4">
-      {error ? ERRORS[error] ?? ERRORS.invalid : "Открываю..."}
-    </p>
+    <div className="min-h-dvh flex flex-col items-center justify-center gap-4 text-center text-muted px-6">
+      {error
+        ? <><CircleAlert className="size-8 text-blocked" /><p role="alert" className="max-w-sm">{ERRORS[error] ?? ERRORS.invalid}</p></>
+        : <><LoaderCircle className="size-8 text-brand animate-spin" /><p>Открываю…</p></>}
+    </div>
   );
 }

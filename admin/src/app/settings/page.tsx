@@ -1,37 +1,50 @@
 import { getSettings } from "@standup/shared";
 import { updateSettings } from "../../actions/settings";
+import ActionForm, { SubmitButton } from "../../components/ActionForm";
+import { CheckField, Field, PageHeader } from "../../components/ui";
 import { requireAdmin } from "../../lib/auth";
-import { timezoneOptions } from "../../lib/timezones";
+import { timezoneLabel, timezoneOptions } from "../../lib/timezones";
+
+export const metadata = { title: "Настройки" };
 
 export default async function SettingsPage() {
   await requireAdmin();
   const settings = await getSettings();
 
   return (
-    <div className="max-w-md">
-      <h1 className="text-2xl font-bold mb-6">Настройки</h1>
-      <form action={updateSettings} key={JSON.stringify(settings)} className="bg-white border rounded-lg shadow-sm p-6 space-y-5 text-sm">
-        <div>
-          <label htmlFor="timezone" className="block font-medium text-gray-700 mb-1">Часовой пояс компании</label>
-          <select id="timezone" name="timezone" defaultValue={settings.timezone} className="w-full p-2 border rounded">
-            {timezoneOptions(settings.timezone).map((timezone) => <option key={timezone} value={timezone}>{timezone}</option>)}
-          </select>
-          <p className="text-xs text-gray-500 mt-1">По нему считаются отчёты по проектам и время разовых вопросов. У каждого сотрудника свой пояс в профиле.</p>
-        </div>
-        <div className="border-t pt-5">
-          <label className="flex items-center gap-2 font-medium text-gray-700 cursor-pointer">
-            <input type="checkbox" name="digestEnabled" defaultChecked={settings.digestEnabled} className="h-4 w-4" />
-            Присылать сводку дня в Telegram
-          </label>
-          <label htmlFor="digestTime" className="block text-gray-700 mt-3 mb-1">Время сводки</label>
-          <input id="digestTime" type="time" name="digestTime" defaultValue={settings.digestTime} required className="p-2 border rounded" />
-          <p className="text-xs text-gray-500 mt-1">
-            Получают администраторы и руководители проектов в свои рабочие дни, по своему поясу. Сотрудникам, которые не сдали
-            отчёт, бот напоминает через час после конца работы, поэтому сводку лучше ставить позже.
-          </p>
-        </div>
-        <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded hover:bg-blue-700">Сохранить</button>
-      </form>
+    <div className="max-w-2xl">
+      <PageHeader title="Настройки" description="Общие для всей компании. Личный график каждого меняется в «Сотрудниках»." />
+      <ActionForm action={updateSettings} key={JSON.stringify(settings)} success="Настройки сохранены">
+        <section className="card p-5 sm:p-6 mb-4">
+          <h2 className="mb-4 text-lg font-semibold">Время</h2>
+          <Field
+            label="Часовой пояс компании"
+            htmlFor="timezone"
+            hint="У каждого сотрудника есть и свой пояс: по нему бот решает, когда писать человеку."
+            note="По нему сайт показывает даты, считает отчёты по проектам и отправляет разовые вопросы."
+          >
+            <select id="timezone" name="timezone" defaultValue={settings.timezone} className="field sm:max-w-xs">
+              {timezoneOptions(settings.timezone).map((timezone) => <option key={timezone} value={timezone}>{timezoneLabel(timezone)}</option>)}
+            </select>
+          </Field>
+        </section>
+        <section className="card p-5 sm:p-6 mb-6 space-y-4">
+          <div>
+            <h2 className="text-lg font-semibold">Сводка дня</h2>
+            <p className="text-sm text-muted mt-1">Вечернее сообщение от бота: кто сдал отчёт, что заблокировано и просрочено. Приходит администраторам и руководителям проектов в их рабочие дни.</p>
+          </div>
+          <CheckField name="digestEnabled" defaultChecked={settings.digestEnabled} label="Присылать сводку в Telegram" />
+          <Field
+            label="Во сколько присылать"
+            htmlFor="digestTime"
+            hint="Каждый получит сводку в это время по своему часовому поясу."
+            note="Лучше позже конца рабочего дня хотя бы на час: к этому времени бот уже напомнит тем, кто не сдал отчёт."
+          >
+            <input id="digestTime" type="time" name="digestTime" defaultValue={settings.digestTime} required className="field max-w-36" />
+          </Field>
+        </section>
+        <SubmitButton>Сохранить настройки</SubmitButton>
+      </ActionForm>
     </div>
   );
 }

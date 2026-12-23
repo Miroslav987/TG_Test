@@ -1,12 +1,148 @@
-
 @import "tailwindcss";
 
+/* Шрифт лежит в проекте, чтобы сборка и сайт не зависели от Google Fonts. cyrillic-ext нужен для ң, ө, ү */
+@font-face {
+  font-family: "Golos Text"; font-weight: 400 900; font-display: swap;
+  src: url("../fonts/golos-text-cyrillic-wght-normal.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Golos Text"; font-weight: 400 900; font-display: swap;
+  src: url("../fonts/golos-text-cyrillic-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0460-048F, U+0492-04AF, U+04B2-052F, U+20B4;
+}
+@font-face {
+  font-family: "Golos Text"; font-weight: 400 900; font-display: swap;
+  src: url("../fonts/golos-text-latin-wght-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+2000-206F, U+20AC, U+2122, U+2212;
+}
+
+/* Невысокий экран, например ноутбук с масштабом 150%: меню сжимается, чтобы поместиться целиком */
+@custom-variant short (@media (max-height: 760px));
+
+@theme {
+  --font-sans: "Golos Text", "Segoe UI", system-ui, sans-serif;
+
+  --color-canvas: #f2f5f5;
+  --color-surface: #ffffff;
+  --color-sunken: #f7f9f9;
+  --color-line: #dce4e4;
+  --color-line-strong: #bccaca;
+  --color-ink: #14262a;
+  --color-muted: #55676b;
+
+  --color-brand: #0b6b73;
+  --color-brand-strong: #08535a;
+  --color-brand-soft: #dff0f0;
+  --color-nav: #10292d;
+  --color-nav-active: #1e444a;
+  --color-nav-muted: #a3babd;
+
+  /* Цвет статуса везде один и тот же: в списках, на доске и в графиках */
+  --color-todo: #8a94a3;
+  --color-todo-soft: #e9edf0;
+  --color-todo-ink: #445260;
+  --color-progress: #2f6fd6;
+  --color-progress-soft: #e2ecfb;
+  --color-progress-ink: #1d4f9f;
+  --color-blocked: #d64545;
+  --color-blocked-soft: #fbe6e5;
+  --color-blocked-ink: #a02626;
+  --color-done: #2f8f4e;
+  --color-done-soft: #dff2e4;
+  --color-done-ink: #1e6536;
+  --color-warn: #d9822b;
+  --color-warn-soft: #fdeeda;
+  --color-warn-ink: #874a08;
+}
+
 @layer base {
-  /* В Tailwind 4 рамка без указанного цвета чёрная, а страницы рассчитаны на светло-серую */
   *, ::before, ::after {
-    border-color: var(--color-gray-200);
+    border-color: var(--color-line);
   }
   body {
-    @apply bg-gray-50 text-gray-900;
+    @apply bg-canvas text-ink font-sans text-[15px] leading-normal antialiased;
   }
+  /* Тонкая полоса прокрутки без дорожки и стрелок: в окнах, таблицах и меню */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+  button:not(:disabled), summary, select, label:has(input[type="checkbox"]) {
+    cursor: pointer;
+  }
+  summary {
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-brand);
+    outline-offset: 2px;
+  }
+  input[type="checkbox"] {
+    accent-color: var(--color-brand);
+    @apply size-[18px] shrink-0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .card {
+    @apply bg-surface border rounded-xl;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 min-h-10 px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap
+      transition-colors disabled:opacity-60 disabled:cursor-progress [&>svg]:size-4 [&>svg]:shrink-0;
+  }
+  .btn-primary {
+    @apply bg-brand text-white hover:bg-brand-strong;
+  }
+  .btn-secondary {
+    @apply bg-surface border border-line-strong hover:bg-sunken hover:border-muted;
+  }
+  .btn-danger {
+    @apply bg-blocked-ink text-white hover:bg-[#831d1d];
+  }
+  .btn-danger-quiet {
+    @apply bg-surface border border-line-strong text-blocked-ink hover:bg-blocked-soft hover:border-blocked;
+  }
+  .btn-small {
+    @apply min-h-9 px-3 py-1;
+  }
+  /* 16px на телефоне: иначе iOS увеличивает страницу при вводе */
+  .field {
+    @apply block w-full min-w-0 min-h-10 px-3 py-2 rounded-lg border border-line-strong bg-surface text-base sm:text-sm
+      placeholder:text-muted/80 hover:border-muted;
+  }
+  select.field, .status-select {
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%2355676b' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.55rem center;
+    background-size: 1rem;
+    padding-right: 2rem;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium [&>svg]:size-3.5 [&>svg]:shrink-0;
+  }
+  .nav-scroll {
+    scrollbar-color: #35626a transparent;
+  }
+  .link {
+    @apply font-medium hover:text-brand hover:underline underline-offset-2 break-words;
+  }
+}
+
+dialog::backdrop {
+  background: rgb(16 41 45 / 0.5);
 }

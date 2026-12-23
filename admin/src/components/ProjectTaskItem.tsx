@@ -1,14 +1,18 @@
 "use client";
-import { useState } from "react";
 import Link from "next/link";
 import type { Task } from "@standup/shared";
 import { deadlineToStr } from "@standup/shared/dates";
+import { Check, Hourglass, Pencil } from "lucide-react";
 import { deleteTask, updateTask } from "../actions/tasks";
 import { formatDateTime } from "../lib/format";
 import type { PersonOption } from "../lib/people";
+import ActionForm, { SubmitButton } from "./ActionForm";
+import ConfirmButton from "./ConfirmButton";
 import DeadlineBadge from "./DeadlineBadge";
+import DialogButton from "./Dialog";
 import { PersonOptions } from "./PersonOptions";
 import StatusSelect from "./StatusSelect";
+import { Field } from "./ui";
 
 export default function ProjectTaskItem({ task, members, helpers, today, timezone }: {
   task: Task & { assignee: { id: string; name: string } | null };
@@ -17,55 +21,58 @@ export default function ProjectTaskItem({ task, members, helpers, today, timezon
   today: string;
   timezone: string;
 }) {
-  const [isEditing, setIsEditing] = useState(false);
-
-  if (isEditing) {
-    // Исполнителя могли убрать из проекта: оставляем его в списке, чтобы правка не сбросила его молча
-    const isFormerMember = task.assignee && !members.some(({ id }) => id === task.assigneeId);
-    return (
-      <form action={async (fd) => { await updateTask(fd); setIsEditing(false); }} className="bg-gray-50 p-3 border rounded text-sm space-y-2 mb-2">
-        <input type="hidden" name="taskId" value={task.id} />
-        <input name="title" defaultValue={task.title} required maxLength={300} aria-label="Название" className="w-full p-1.5 border rounded" />
-        <div className="flex gap-2 flex-wrap">
-          <select name="assigneeId" defaultValue={task.assigneeId ?? ""} aria-label="Исполнитель" className="p-1.5 border rounded flex-1 min-w-0">
-            <option value="">Без исполнителя</option>
-            {isFormerMember && <option value={task.assignee!.id}>{task.assignee!.name} (не в проекте)</option>}
-            <PersonOptions people={members} />
-          </select>
-          <input type="date" name="deadline" aria-label="Срок" defaultValue={task.deadline ? deadlineToStr(task.deadline) : ""} className="p-1.5 border rounded text-gray-500" />
-        </div>
-        <div className="flex gap-2 mt-2">
-          <button type="submit" className="bg-blue-600 text-white px-3 py-1.5 rounded hover:bg-blue-700">Сохранить</button>
-          <button type="button" onClick={() => setIsEditing(false)} className="bg-gray-200 text-gray-700 px-3 py-1.5 rounded hover:bg-gray-300">Отмена</button>
-        </div>
-      </form>
-    );
-  }
+  // Исполнителя могли убрать из проекта: оставляем его в списке, чтобы правка не сбросила его молча
+  const isFormerMember = task.assignee && !members.some(({ id }) => id === task.assigneeId);
+  // Поставил задачу себе сам: подтверждать нечего
+  const needsConfirmation = task.assignee && task.assigneeId !== task.createdById && task.status !== "DONE";
+  const field = (name: string) => `${name}-${task.id}`;
 
   return (
-    <div className="text-sm p-3 border rounded flex flex-col bg-gray-50 mb-2">
-      <div className="flex flex-wrap justify-between items-start gap-2 mb-2">
-        <div>
-          <Link href={`/tasks/${task.id}`} className="font-medium text-gray-900 hover:text-blue-600">{task.title}</Link>
-          <div className="text-xs text-gray-500 mt-1 flex items-center gap-2 flex-wrap">
-            <span>Исполнитель: {task.assignee?.name ?? "Не назначен"}</span>
-            {task.assignee && (
-              <span className={`px-1.5 py-0.5 rounded text-[10px] ${task.acknowledgedAt ? "bg-green-100 text-green-700" : "bg-orange-100 text-orange-700"}`}>
-                {task.acknowledgedAt ? `✅ подтверждено ${formatDateTime(task.acknowledgedAt, timezone)}` : "⏳ не подтвердил(а)"}
-              </span>
-            )}
-            <DeadlineBadge task={task} today={today} />
-          </div>
+    <li className="py-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+      <div className="min-w-0 basis-64 grow">
+        <Link href={`/tasks/${task.id}`} className="link">{task.title}</Link>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-sm text-muted">
+          <span>{task.assignee?.name ?? "Исполнитель не назначен"}</span>
+          {needsConfirmation && (task.acknowledgedAt
+            ? <span className="badge px-0 font-normal text-done-ink" title={`Нажал(а) «Принял» ${formatDateTime(task.acknowledgedAt, timezone)}`}><Check />Принял(а)</span>
+            : <span className="badge px-0 font-normal text-warn-ink" title="Исполнитель ещё не нажал «Принял» в сообщении бота"><Hourglass />Ещё не принял(а)</span>)}
+          <DeadlineBadge task={task} today={today} />
         </div>
-        <StatusSelect taskId={task.id} currentStatus={task.status} helpers={helpers} />
       </div>
-      <div className="flex gap-4 text-xs border-t pt-2 mt-1">
-        <button onClick={() => setIsEditing(true)} className="text-blue-600 hover:underline">✏️ Редактировать</button>
-        <form action={deleteTask} onSubmit={(e) => !confirm(`Точно удалить задачу "${task.title}"?`) && e.preventDefault()}>
-          <input type="hidden" name="taskId" value={task.id} />
-          <button type="submit" className="text-red-600 hover:underline">🗑 Удалить</button>
-        </form>
+      <div className="flex items-center gap-2">
+        <StatusSelect taskId={task.id} title={task.title} currentStatus={task.status} helpers={helpers} />
+        <DialogButton label="Изменить" icon={<Pencil />} className="btn btn-small btn-secondary" title="Изменить задачу">
+          <ActionForm action={updateTask} success="Задача сохранена" className="space-y-4">
+            <input type="hidden" name="taskId" value={task.id} />
+            <Field label="Название" htmlFor={field("title")}>
+              <input id={field("title")} name="title" defaultValue={task.title} required maxLength={300} className="field" />
+            </Field>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <Field label="Исполнитель" htmlFor={field("assignee")} note="Новому исполнителю бот пришлёт сообщение.">
+                <select id={field("assignee")} name="assigneeId" defaultValue={task.assigneeId ?? ""} className="field">
+                  <option value="">Без исполнителя</option>
+                  {isFormerMember && <option value={task.assignee!.id}>{task.assignee!.name} (не в проекте)</option>}
+                  <PersonOptions people={members} />
+                </select>
+              </Field>
+              <Field label="Срок" htmlFor={field("deadline")}>
+                <input id={field("deadline")} type="date" name="deadline" defaultValue={task.deadline ? deadlineToStr(task.deadline) : ""} className="field" />
+              </Field>
+            </div>
+            <SubmitButton>Сохранить</SubmitButton>
+          </ActionForm>
+          <div className="mt-6 pt-4 border-t">
+            <ConfirmButton
+              action={deleteTask}
+              fields={{ taskId: task.id }}
+              label="Удалить задачу"
+              title={`Удалить задачу «${task.title}»?`}
+              text="Вместе с ней исчезнут комментарии и история. Вернуть их не получится."
+              success="Задача удалена"
+            />
+          </div>
+        </DialogButton>
       </div>
-    </div>
+    </li>
   );
 }

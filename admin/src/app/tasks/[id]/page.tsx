@@ -3,13 +3,20 @@ import {
   canManageTask, canViewTask, formatDateStr, isDateStr, managesProject, prisma, safeTimezone, STATUS_LABELS, toDateStr,
   type TaskEvent, type TaskStatus,
 } from "@standup/shared";
-import { addTaskComment, resolveTaskBlocker } from "../../../actions/tasks";
+import { Check, ChevronDown, History, Send } from "lucide-react";
+import { addTaskComment, deleteTask, resolveTaskBlocker } from "../../../actions/tasks";
+import ActionForm, { SubmitButton } from "../../../components/ActionForm";
+import ConfirmButton from "../../../components/ConfirmButton";
 import DeadlineBadge from "../../../components/DeadlineBadge";
-import DeleteTaskButton from "../../../components/DeleteTaskButton";
-import StatusSelect, { STATUS_COLORS } from "../../../components/StatusSelect";
+import Hint from "../../../components/Hint";
+import StatusSelect from "../../../components/StatusSelect";
+import { Avatar, BackLink } from "../../../components/ui";
 import { requireUser } from "../../../lib/auth";
 import { formatDateTime } from "../../../lib/format";
 import { listPeople } from "../../../lib/people";
+import { STATUS_COLORS } from "../../../lib/status";
+
+export const metadata = { title: "Задача" };
 
 const statusLabel = (value: string | null) => STATUS_LABELS[value as TaskStatus] ?? "—";
 const dateLabel = (value: string | null) => (isDateStr(value) ? formatDateStr(value) : "без срока");
@@ -47,90 +54,120 @@ export default async function TaskPage({ params }: { params: Promise<{ id: strin
   const people = canManage ? await listPeople({ id: { not: user.id } }) : [];
 
   return (
-    <div className="space-y-6">
-      <div className="bg-white border rounded-lg shadow-sm p-6">
-        <div className="flex flex-wrap justify-between items-start gap-4">
-          <h1 className="text-2xl font-bold text-gray-900">{task.title}</h1>
-          {canManage
-            ? <StatusSelect taskId={task.id} currentStatus={task.status} helpers={people} />
-            : <span className={`text-xs px-2 py-1 rounded font-medium ${STATUS_COLORS[task.status]}`}>{STATUS_LABELS[task.status]}</span>}
-        </div>
-        <dl className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-sm">
-          <Detail label="Проект">{task.project?.name ?? "Без проекта"}</Detail>
-          <Detail label="Исполнитель">{task.assignee?.name ?? "Не назначен"}</Detail>
-          <Detail label="Поставил(а)">{task.creator?.name ?? "Неизвестно"}</Detail>
-          <Detail label="Срок">
-            {task.deadline ? <DeadlineBadge task={task} today={toDateStr(new Date(), timezone)} /> : "Не указан"}
-          </Detail>
-          <Detail label="Создана">{formatDateTime(task.createdAt, timezone)}</Detail>
-          {task.completedAt && <Detail label="Выполнена">{formatDateTime(task.completedAt, timezone)}</Detail>}
-        </dl>
-        {canManage && managesProject(user, task.projectId) && <DeleteTaskButton taskId={task.id} title={task.title} />}
-      </div>
+    <div className="max-w-4xl">
+      <BackLink href="/my-tasks">К моим задачам</BackLink>
+      <header className="flex flex-wrap items-start justify-between gap-4 mb-6">
+        <h1 className="text-2xl font-semibold leading-tight tracking-tight min-w-0 max-w-2xl break-words">{task.title}</h1>
+        {canManage
+          ? <StatusSelect taskId={task.id} title={task.title} currentStatus={task.status} helpers={people} />
+          : (
+            <span className="flex items-center gap-2">
+              <span className={`badge ${STATUS_COLORS[task.status]}`}>{STATUS_LABELS[task.status]}</span>
+              <Hint about="Почему нельзя изменить статус">Статус меняют исполнитель, руководитель проекта и администратор. Ты видишь задачу, потому что поставил(а) её.</Hint>
+            </span>
+          )}
+      </header>
 
-      {task.blockers.length > 0 && (
-        <section className="bg-white border rounded-lg shadow-sm p-6">
-          <h2 className="text-lg font-bold mb-3">Препятствия</h2>
-          <ul className="space-y-3 text-sm">
-            {task.blockers.map((blocker) => (
-              <li key={blocker.id} className={`p-3 border rounded ${blocker.resolvedAt ? "bg-gray-50 text-gray-500" : "bg-red-50 border-red-200"}`}>
-                <div className="whitespace-pre-wrap">{blocker.reason}</div>
-                <div className="text-xs text-gray-500 mt-1">
-                  {blocker.reportedBy?.name ?? "Неизвестно"}, {formatDateTime(blocker.createdAt, timezone)}
-                  {blocker.helper && ` · может помочь: ${blocker.helper.name}`}
-                  {blocker.resolvedAt && ` · снято ${formatDateTime(blocker.resolvedAt, timezone)}${blocker.resolvedBy ? ` (${blocker.resolvedBy.name})` : ""}`}
-                </div>
-                {!blocker.resolvedAt && canManage && (
-                  <form action={resolveTaskBlocker} className="mt-2">
-                    <input type="hidden" name="blockerId" value={blocker.id} />
-                    <button type="submit" className="text-xs bg-green-600 text-white px-3 py-1 rounded hover:bg-green-700">✅ Решено</button>
-                  </form>
-                )}
+      <dl className="card p-5 mb-6 grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-4 text-sm">
+        <Detail label="Проект">{task.project?.name ?? "Без проекта"}</Detail>
+        <Detail label="Исполнитель">{task.assignee?.name ?? "Не назначен"}</Detail>
+        <Detail label="Срок">
+          {task.deadline ? <DeadlineBadge task={task} today={toDateStr(new Date(), timezone)} /> : "Не указан"}
+        </Detail>
+        <Detail label="Кто поставил">{task.creator?.name ?? "Неизвестно"}</Detail>
+        <Detail label="Создана">{formatDateTime(task.createdAt, timezone)}</Detail>
+        {task.completedAt && <Detail label="Выполнена">{formatDateTime(task.completedAt, timezone)}</Detail>}
+      </dl>
+
+      <div className="space-y-8">
+        {task.blockers.length > 0 && (
+          <section>
+            <h2 className="flex items-center gap-2 mb-3 text-lg font-semibold">
+              Препятствия
+              <Hint about="Препятствия">Что мешает или мешало работать над задачей. Кнопка «Решено» снимает препятствие, и задачу можно продолжать.</Hint>
+            </h2>
+            <ul className="space-y-3 text-sm">
+              {task.blockers.map((blocker) => (
+                <li key={blocker.id} className={`p-4 rounded-xl border ${blocker.resolvedAt ? "bg-surface text-muted" : "bg-blocked-soft border-[#efc4c3]"}`}>
+                  <div className="whitespace-pre-wrap break-words">{blocker.reason}</div>
+                  <div className="text-xs text-muted mt-1">
+                    {blocker.reportedBy?.name ?? "Неизвестно"}, {formatDateTime(blocker.createdAt, timezone)}
+                    {blocker.helper && ` · может помочь: ${blocker.helper.name}`}
+                    {blocker.resolvedAt && ` · снято ${formatDateTime(blocker.resolvedAt, timezone)}${blocker.resolvedBy ? ` (${blocker.resolvedBy.name})` : ""}`}
+                  </div>
+                  {!blocker.resolvedAt && canManage && (
+                    <ActionForm action={resolveTaskBlocker} success="Препятствие снято" className="mt-3">
+                      <input type="hidden" name="blockerId" value={blocker.id} />
+                      <SubmitButton className="btn btn-small btn-secondary" icon={<Check />}>Решено</SubmitButton>
+                    </ActionForm>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        <section>
+          <h2 className="mb-3 text-lg font-semibold">Комментарии</h2>
+          <div className="card p-5">
+            {task.comments.length > 0 && (
+              <ul className="space-y-4 text-sm mb-5">
+                {task.comments.map((comment) => (
+                  <li key={comment.id} className="flex gap-3">
+                    <Avatar name={comment.author?.name ?? "?"} />
+                    <div className="min-w-0">
+                      <div><b className="font-medium">{comment.author?.name ?? "Неизвестно"}</b> <span className="text-xs text-muted ml-1">{formatDateTime(comment.createdAt, timezone)}</span></div>
+                      <div className="whitespace-pre-wrap break-words">{comment.text}</div>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <ActionForm action={addTaskComment} success="Комментарий отправлен" resetOnSuccess className="space-y-3">
+              <input type="hidden" name="taskId" value={task.id} />
+              <textarea name="text" required maxLength={1000} rows={2} placeholder={task.comments.length > 0 ? "Написать комментарий" : "Комментариев пока нет. Напиши первый"} aria-label="Комментарий" className="field" />
+              <SubmitButton icon={<Send />}>Отправить</SubmitButton>
+            </ActionForm>
+          </div>
+        </section>
+
+        <details className="group">
+          <summary className="flex items-center gap-2 text-lg font-semibold">
+            <History className="size-5 text-muted" />История изменений
+            <span className="text-sm font-normal text-muted">{task.events.length}</span>
+            <ChevronDown className="size-4 text-muted group-open:rotate-180 transition-transform" />
+          </summary>
+          <ul className="card p-5 mt-3 space-y-2.5 text-sm">
+            {task.events.map((event) => (
+              <li key={event.id} className="break-words">
+                <span className="text-muted mr-2 tabular-nums">{formatDateTime(event.createdAt, timezone)}</span>
+                <b className="font-medium">{event.actor?.name ?? "Система"}</b> {describeEvent(event)}
               </li>
             ))}
+            {task.events.length === 0 && <li className="text-muted">Изменений ещё не было.</li>}
           </ul>
-        </section>
-      )}
+        </details>
 
-      <section className="bg-white border rounded-lg shadow-sm p-6">
-        <h2 className="text-lg font-bold mb-3">Комментарии</h2>
-        <ul className="space-y-3 text-sm mb-4">
-          {task.comments.map((comment) => (
-            <li key={comment.id} className="p-3 bg-gray-50 border rounded">
-              <div className="text-xs text-gray-500 mb-1">{comment.author?.name ?? "Неизвестно"}, {formatDateTime(comment.createdAt, timezone)}</div>
-              <div className="whitespace-pre-wrap">{comment.text}</div>
-            </li>
-          ))}
-          {task.comments.length === 0 && <li className="text-gray-500">Комментариев пока нет.</li>}
-        </ul>
-        <form action={addTaskComment} className="flex flex-col sm:flex-row gap-2">
-          <input type="hidden" name="taskId" value={task.id} />
-          <textarea name="text" required maxLength={1000} rows={2} placeholder="Написать комментарий" aria-label="Комментарий" className="flex-1 p-2 border rounded text-sm" />
-          <button type="submit" className="bg-blue-600 text-white px-4 py-2 rounded text-sm hover:bg-blue-700 self-start">Отправить</button>
-        </form>
-      </section>
-
-      <section className="bg-white border rounded-lg shadow-sm p-6">
-        <h2 className="text-lg font-bold mb-3">История</h2>
-        <ul className="space-y-2 text-sm">
-          {task.events.map((event) => (
-            <li key={event.id}>
-              <span className="text-gray-500 mr-2">{formatDateTime(event.createdAt, timezone)}</span>
-              <b className="font-medium">{event.actor?.name ?? "Система"}</b> {describeEvent(event)}
-            </li>
-          ))}
-          {task.events.length === 0 && <li className="text-gray-500">Изменений ещё не было.</li>}
-        </ul>
-      </section>
+        {canManage && managesProject(user, task.projectId) && (
+          <ConfirmButton
+            action={deleteTask}
+            fields={{ taskId: task.id, leave: "true" }}
+            label="Удалить задачу"
+            title={`Удалить задачу «${task.title}»?`}
+            text="Вместе с ней исчезнут комментарии и история. Вернуть их не получится. Если работа закончена, лучше поставить статус «Выполнена»."
+            success="Задача удалена"
+          />
+        )}
+      </div>
     </div>
   );
 }
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex gap-2">
-      <dt className="text-gray-500">{label}:</dt>
-      <dd className="text-gray-900">{children}</dd>
+    <div className="min-w-0">
+      <dt className="text-xs text-muted mb-0.5">{label}</dt>
+      <dd className="break-words">{children}</dd>
     </div>
   );
 }

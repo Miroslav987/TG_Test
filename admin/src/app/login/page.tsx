@@ -2,6 +2,12 @@
 import { useEffect, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 
+const ERRORS: Record<string, string> = {
+  denied: "Твой Telegram не привязан к сотруднику или доступ отключён. Обратись к администратору.",
+  invalid: "Telegram не подтвердил вход. Попробуй ещё раз.",
+  config: "Вход не настроен на сервере. Сообщи администратору.",
+};
+
 function LoginContent() {
   const containerRef = useRef<HTMLDivElement>(null);
   const searchParams = useSearchParams();
@@ -22,37 +28,29 @@ function LoginContent() {
   }, []);
 
   return (
-    <div className="max-w-md w-full bg-white rounded-lg shadow-sm border p-8 text-center">
-      <h1 className="text-2xl font-bold mb-2">Вход в Админку</h1>
-      <p className="text-gray-500 mb-8">Авторизуйтесь через привязанный Telegram-аккаунт.</p>
+    <div className="card max-w-md w-full p-8 text-center">
+      <div className="text-lg font-semibold tracking-tight text-brand mb-6">Standup</div>
+      <h1 className="text-2xl font-semibold mb-2">Вход через Telegram</h1>
+      <p className="text-muted mb-6">Нажми кнопку и подтверди вход в Telegram. Пароль не нужен.</p>
 
-      {error === 'denied' && (
-        <div className="mb-6 p-3 bg-red-50 text-red-700 rounded text-sm">
-          Аккаунт не найден или отключён. Обратитесь к администратору.
-        </div>
-      )}
-      {error === 'invalid' && (
-        <div className="mb-6 p-3 bg-red-50 text-red-700 rounded text-sm">
-          Ошибка авторизации (неверная подпись Telegram).
-        </div>
-      )}
-
-      {error === 'config' && (
-        <div className="mb-6 p-3 bg-red-50 text-red-700 rounded text-sm">
-          Вход не настроен на сервере. Сообщите администратору системы.
-        </div>
+      {error && (
+        <p role="alert" className="mb-6 p-3 rounded-lg bg-blocked-soft text-blocked-ink text-sm">{ERRORS[error] ?? ERRORS.invalid}</p>
       )}
 
       <div className="flex justify-center min-h-[40px]" ref={containerRef} />
-      <p className="text-xs text-gray-400 mt-6">Открыли приложение внутри Telegram? Закройте это окно и откройте его заново из бота.</p>
+
+      <div className="mt-8 pt-5 border-t text-sm text-muted text-left space-y-2">
+        <p><b className="font-medium text-ink">Впервые здесь?</b> Сначала открой ссылку-приглашение от администратора: она свяжет твой Telegram с профилем.</p>
+        <p><b className="font-medium text-ink">Открываешь внутри Telegram?</b> Закрой это окно и открой приложение из бота заново.</p>
+      </div>
     </div>
   );
 }
 
 export default function LoginPage() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 px-4">
-      <Suspense fallback={<div className="text-gray-400">Загрузка...</div>}>
+    <div className="min-h-dvh flex items-center justify-center px-4 py-8">
+      <Suspense fallback={<p className="text-muted">Загрузка…</p>}>
         <LoginContent />
       </Suspense>
     </div>

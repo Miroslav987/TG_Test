@@ -1,163 +1,134 @@
 "use client";
 import { useState } from "react";
+import type { Question } from "@standup/shared";
 import { createQuestion, updateQuestion } from "../actions/questions";
 import { toInputDateTime } from "../lib/format";
+import { QUESTION_TYPES, WEEKLY_DAYS } from "../lib/questions";
+import ActionForm, { SubmitButton } from "./ActionForm";
+import { CheckField, Field } from "./ui";
 
 type Option = { id: string; name: string };
 
-export default function QuestionForm({ roles, users, timezone, question, onCancel }: { roles: Option[], users: Option[], timezone: string, question?: any, onCancel?: () => void }) {
-  const [type, setType] = useState(question?.type || "TEXT");
-  // CHECK_IN больше не используем для новых вопросов
-  const initialSchedule = question?.scheduleType === "CHECK_IN" ? "RECURRING" : (question?.scheduleType || "RECURRING");
-  const [scheduleType, setScheduleType] = useState(initialSchedule);
-  const [recInterval, setRecInterval] = useState(question?.recurrenceInterval || "DAILY");
-  
-  const defaultTarget = question?.targetRoleId ? "ROLE" : (question?.targetUserId ? "USER" : "GENERAL");
-  const [targetType, setTargetType] = useState(defaultTarget);
+/** Когда отправлять: в форме это один выбор, а на сервер уходит парой полей. */
+type Schedule = "DAILY" | "WEEKLY" | "EXACT_TIME";
+type Target = "GENERAL" | "ROLE" | "USER";
 
-  const formAction = async (formData: FormData) => {
-    if (question) {
-      await updateQuestion(formData);
-      if (onCancel) onCancel();
-    } else {
-      await createQuestion(formData);
-      setType("TEXT"); setScheduleType("RECURRING");
-    }
-  };
+export default function QuestionForm({ roles, users, timezoneName, timezone, question }: {
+  roles: Option[];
+  users: Option[];
+  timezone: string;
+  /** Пояс компании словами. */
+  timezoneName: string;
+  question?: Question;
+}) {
+  const [type, setType] = useState<string>(question?.type ?? "TEXT");
+  const [schedule, setSchedule] = useState<Schedule>(
+    question?.scheduleType === "EXACT_TIME" ? "EXACT_TIME" : question?.recurrenceInterval ?? "DAILY");
+  const [target, setTarget] = useState<Target>(question?.targetRoleId ? "ROLE" : question?.targetUserId ? "USER" : "GENERAL");
+  const isRecurring = schedule !== "EXACT_TIME";
+  const field = (name: string) => `${name}-${question?.id ?? "new"}`;
 
   return (
-    <form action={formAction} className="mb-4 p-6 bg-white rounded-lg shadow-sm border border-gray-100">
-      <h3 className="text-lg font-medium mb-4">{question ? "Редактировать вопрос" : "Добавить новый вопрос"}</h3>
+    <ActionForm action={question ? updateQuestion : createQuestion} success={question ? "Вопрос сохранён" : "Вопрос создан"} className="space-y-6">
       {question && <input type="hidden" name="id" value={question.id} />}
-      
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Текст вопроса</label>
-          <input name="text" defaultValue={question?.text} required className="w-full p-2 border rounded" placeholder="Например: Что планируешь сделать?" />
-        </div>
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Тип ответа</label>
-          <select name="type" value={type} onChange={e => setType(e.target.value)} className="w-full p-2 border rounded">
-            <option value="TEXT">Текст (свободный)</option>
-            <option value="NUMBER">Число</option>
-            <option value="TIME">Время</option>
-            <option value="YES_NO">Да / Нет</option>
-            <option value="SELECT">Выбор из списка (Один)</option>
-            <option value="MULTI_SELECT">Множественный выбор (Чекбоксы)</option>
+
+      <Section title="Что спросить">
+        <Field label="Текст вопроса" htmlFor={field("text")}>
+          <input id={field("text")} name="text" defaultValue={question?.text} required autoFocus={!question} className="field" placeholder="Например: сколько звонков сделано сегодня?" />
+        </Field>
+        <Field label="Как отвечать" htmlFor={field("type")}>
+          <select id={field("type")} name="type" value={type} onChange={(e) => setType(e.target.value)} className="field">
+            {Object.entries(QUESTION_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
-        </div>
-      </div>
+        </Field>
+        {(type === "SELECT" || type === "MULTI_SELECT") && (
+          <Field label="Варианты ответа" htmlFor={field("options")} note="Через запятую. Бот покажет их кнопками.">
+            <input id={field("options")} name="options" defaultValue={question?.options.join(", ")} required className="field" placeholder="Отлично, Нормально, Плохо" />
+          </Field>
+        )}
+      </Section>
 
-      {(type === "SELECT" || type === "MULTI_SELECT") && (
-        <div className="mb-4">
-          <label className="block text-sm font-medium text-gray-700 mb-1">Варианты (через запятую)</label>
-          <input name="options" defaultValue={question?.options?.join(", ")} required className="w-full p-2 border rounded" placeholder="Вариант 1, Вариант 2" />
-        </div>
-      )}
-
-      {/* --- БЛОК ПЛАНИРОВАНИЯ --- */}
-      <div className="bg-gray-50 p-4 border rounded mb-4">
-        <label className="block text-sm font-bold text-gray-700 mb-2">Настройка отправки (Расписание)</label>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs text-gray-500 mb-1">Тип расписания</label>
-            <select name="scheduleType" value={scheduleType} onChange={e => setScheduleType(e.target.value)} className="w-full p-2 border rounded">
-              <option value="EXACT_TIME">Разово (Точная дата и время)</option>
-              <option value="RECURRING">Циклично (Каждый день/неделю)</option>
+      <Section title="Когда спросить">
+        <input type="hidden" name="scheduleType" value={isRecurring ? "RECURRING" : "EXACT_TIME"} />
+        {isRecurring && <input type="hidden" name="recurrenceInterval" value={schedule} />}
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Field label="Как часто" htmlFor={field("schedule")}>
+            <select id={field("schedule")} value={schedule} onChange={(e) => setSchedule(e.target.value as Schedule)} className="field">
+              <option value="DAILY">Каждый день</option>
+              <option value="WEEKLY">Раз в неделю</option>
+              <option value="EXACT_TIME">Один раз</option>
             </select>
-          </div>
-
-          {scheduleType === "EXACT_TIME" && (
-            <div>
-              <label className="block text-xs text-gray-500 mb-1">Дата и время (по времени компании, {timezone})</label>
-              <input type="datetime-local" name="exactTime" defaultValue={question?.exactTime ? toInputDateTime(question.exactTime, timezone) : ""} required className="w-full p-2 border rounded" />
-            </div>
+          </Field>
+          {schedule === "WEEKLY" && (
+            <Field label="В какой день" htmlFor={field("day")}>
+              <select id={field("day")} name="recurrenceDay" defaultValue={question?.recurrenceDay ?? 1} className="field">
+                {WEEKLY_DAYS.map((label, day) => day > 0 && <option key={day} value={day}>{label}</option>)}
+              </select>
+            </Field>
           )}
-
-          {scheduleType === "RECURRING" && (
-            <div className="flex gap-2">
-              <div className="flex-1">
-                <label className="block text-xs text-gray-500 mb-1">Повтор</label>
-                <select name="recurrenceInterval" value={recInterval} onChange={e => setRecInterval(e.target.value)} className="w-full p-2 border rounded">
-                  <option value="DAILY">Каждый день</option>
-                  <option value="WEEKLY">Каждую неделю</option>
-                </select>
-              </div>
-              {recInterval === "WEEKLY" && (
-                <div className="w-1/3">
-                  <label className="block text-xs text-gray-500 mb-1">День недели</label>
-                  <select name="recurrenceDay" defaultValue={question?.recurrenceDay || 1} className="w-full p-2 border rounded">
-                    <option value="1">Пн</option><option value="2">Вт</option><option value="3">Ср</option>
-                    <option value="4">Чт</option><option value="5">Пт</option><option value="6">Сб</option><option value="7">Вс</option>
-                  </select>
-                </div>
-              )}
-              <div className="w-1/3">
-                <label className="block text-xs text-gray-500 mb-1">Время (напр. 09:00)</label>
-                <input type="time" name="recurrenceTime" defaultValue={question?.recurrenceTime || "09:00"} required className="w-full p-2 border rounded" />
-              </div>
-            </div>
+          {isRecurring ? (
+            <Field label="Во сколько" htmlFor={field("time")} hint="По часовому поясу каждого сотрудника: у всех вопрос придёт в это время по местным часам.">
+              <input id={field("time")} type="time" name="recurrenceTime" defaultValue={question?.recurrenceTime ?? "09:00"} required className="field" />
+            </Field>
+          ) : (
+            <Field label="Дата и время" htmlFor={field("exact")} note={`По времени компании: ${timezoneName}`}>
+              <input id={field("exact")} type="datetime-local" name="exactTime" defaultValue={question?.exactTime ? toInputDateTime(question.exactTime, timezone) : ""} required className="field" />
+            </Field>
           )}
         </div>
-      </div>
+      </Section>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">Привязка (Кому задавать?)</label>
-          <select name="targetType" value={targetType} onChange={e => setTargetType(e.target.value)} className="w-full p-2 border rounded">
-            <option value="GENERAL">Общий (Всем)</option>
-            <option value="ROLE">Для определённой роли</option>
-            <option value="USER">Персонально сотруднику</option>
-          </select>
+      <Section title="Кого спросить">
+        <div className="grid sm:grid-cols-2 gap-4">
+          <Field label="Кому задать вопрос" htmlFor={field("target")}>
+            <select id={field("target")} name="targetType" value={target} onChange={(e) => setTarget(e.target.value as Target)} className="field">
+              <option value="GENERAL">Всем сотрудникам</option>
+              <option value="ROLE">Сотрудникам с ролью</option>
+              <option value="USER">Одному сотруднику</option>
+            </select>
+          </Field>
+          {target === "ROLE" && (
+            <Field label="Роль" htmlFor={field("role")}>
+              <Choice id={field("role")} name="targetRoleId" options={roles} selected={question?.targetRoleId} placeholder="Выбери роль" />
+            </Field>
+          )}
+          {target === "USER" && (
+            <Field label="Сотрудник" htmlFor={field("user")}>
+              <Choice id={field("user")} name="targetUserId" options={users} selected={question?.targetUserId} placeholder="Выбери сотрудника" />
+            </Field>
+          )}
         </div>
+      </Section>
 
-        {targetType === "ROLE" && (
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Выберите роль</label>
-            <select name="targetRoleId" defaultValue={question?.targetRoleId || ""} className="w-full p-2 border rounded" required>
-              <option value="">-- Выберите --</option>
-              {roles.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
-            </select>
-          </div>
-        )}
+      <Section title="Дополнительно">
+        <div>
+          <CheckField name="remindUntilAnswered" defaultChecked={question?.remindUntilAnswered ?? false} label="Напоминать, если не ответили" hint="Бот повторит вопрос через 3 часа, всего до трёх раз и только в рабочее время." />
+          <CheckField name="includeInReport" defaultChecked={question?.includeInReport ?? true} label="Добавлять ответы в ИИ-отчёты" hint="Ответы попадут в сводки на странице «ИИ-отчёты» и в ответы бота на вопросы о команде." />
+          <CheckField name="isRequired" defaultChecked={question?.isRequired ?? true} label="Пометить как обязательный" hint="Только пометка в списке вопросов. Чтобы бот добивался ответа, включи напоминания." />
+        </div>
+      </Section>
 
-        {targetType === "USER" && (
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Выберите сотрудника</label>
-            <select name="targetUserId" defaultValue={question?.targetUserId || ""} className="w-full p-2 border rounded" required>
-              <option value="">-- Выберите --</option>
-              {users.map(u => <option key={u.id} value={u.id}>{u.name}</option>)}
-            </select>
-          </div>
-        )}
-      </div>
+      <SubmitButton>{question ? "Сохранить" : "Создать вопрос"}</SubmitButton>
+    </ActionForm>
+  );
+}
 
-      <div className="mb-6 flex flex-col gap-3 border-t pt-4">
-        <label className="flex items-center text-sm text-gray-700 cursor-pointer w-fit">
-          <input type="checkbox" name="isRequired" defaultChecked={question ? question.isRequired : true} className="mr-2 h-4 w-4 text-blue-600" />
-          Обязательный вопрос
-        </label>
-        
-        {/* НОВАЯ ГАЛОЧКА */}
-        <label className="flex items-center text-sm text-gray-700 cursor-pointer w-fit">
-          <input type="checkbox" name="remindUntilAnswered" defaultChecked={question ? question.remindUntilAnswered : false} className="mr-2 h-4 w-4 text-blue-600" />
-          🔔 Напоминать каждые 3 часа, пока не ответит
-        </label>
-        
-        <label className="flex items-center text-sm font-medium text-purple-700 cursor-pointer w-fit">
-          <input type="checkbox" name="includeInReport" defaultChecked={question ? question.includeInReport : true} className="mr-2 h-4 w-4 text-purple-600" />
-          📊 Добавлять ответы в сводные отчёты ИИ
-        </label>
-      </div>
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-4">
+      <h3 className="pb-2 border-b font-semibold">{title}</h3>
+      {children}
+    </section>
+  );
+}
 
-      <div className="flex gap-2">
-        <button type="submit" className="bg-blue-600 text-white px-6 py-2 rounded hover:bg-blue-700 transition">
-          {question ? "Сохранить изменения" : "Создать вопрос"}
-        </button>
-        {question && onCancel && (
-          <button type="button" onClick={onCancel} className="bg-gray-200 text-gray-700 px-6 py-2 rounded hover:bg-gray-300">Отмена</button>
-        )}
-      </div>
-    </form>
+function Choice({ id, name, options, selected, placeholder }: {
+  id: string; name: string; options: Option[]; selected?: string | null; placeholder: string;
+}) {
+  return (
+    <select id={id} name={name} defaultValue={selected ?? ""} required className="field">
+      <option value="">{placeholder}</option>
+      {options.map((option) => <option key={option.id} value={option.id}>{option.name}</option>)}
+    </select>
   );
 }

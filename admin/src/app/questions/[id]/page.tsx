@@ -1,8 +1,12 @@
 import { getSettings, prisma } from "@standup/shared";
 import { requireAdmin } from "../../../lib/auth";
 import { formatDateTime } from "../../../lib/format";
-import Link from "next/link";
 import { notFound } from "next/navigation";
+import { MessagesSquare, Users } from "lucide-react";
+import Hint from "../../../components/Hint";
+import { Avatar, BackLink, EmptyState, PageHeader } from "../../../components/ui";
+
+export const metadata = { title: "Ответы на вопрос" };
 
 export default async function QuestionHistoryPage({ params }: { params: Promise<{ id: string }> }) {
   await requireAdmin();
@@ -57,92 +61,61 @@ export default async function QuestionHistoryPage({ params }: { params: Promise<
     return { user, lastDelivery, lastAnswer };
   }));
 
+  const answered = audienceStats.filter(({ lastAnswer }) => lastAnswer).length;
+
   return (
-    <div>
-      <div className="mb-6">
-        <Link href="/questions" className="text-blue-600 hover:underline">← Назад к вопросам</Link>
-      </div>
-      
-      <h1 className="text-2xl font-bold mb-6 text-gray-900">{question.text}</h1>
-      
-      {/* ТАБЛИЦА: ИСТОРИЯ ОТВЕТОВ */}
-      <h2 className="text-xl font-bold mb-4 text-gray-900">Лента ответов</h2>
-      {question.answers.length === 0 ? (
-        <p className="text-gray-500 bg-white p-6 rounded-lg border mb-12">Пока никто не ответил на этот вопрос.</p>
-      ) : (
-        <div className="bg-white border rounded-lg shadow-sm overflow-hidden mb-12">
-          <table className="w-full text-left border-collapse">
-            <thead className="bg-gray-50 border-b">
-              <tr>
-                <th className="p-4 font-medium text-gray-700 w-1/4">Дата</th>
-                <th className="p-4 font-medium text-gray-700 w-1/4">Сотрудник</th>
-                <th className="p-4 font-medium text-gray-700 w-1/2">Ответ</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y">
-              {question.answers.map(answer => {
-                const dateVal = answer.createdAt || answer.checkIn?.createdAt || new Date();
-                const formattedDate = formatDateTime(dateVal, timezone);
-                
-                const userName = answer.user?.name || answer.checkIn?.user?.name || "Неизвестно";
-                
-                return (
-                  <tr key={answer.id} className="hover:bg-gray-50 transition-colors">
-                    <td className="p-4 text-sm text-gray-500 whitespace-nowrap align-top">{formattedDate}</td>
-                    <td className="p-4 text-sm font-medium text-gray-900 align-top">{userName}</td>
-                    <td className="p-4 text-sm text-gray-800 whitespace-pre-wrap align-top">{answer.value}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+    <div className="max-w-4xl">
+      <BackLink href="/questions">Ко всем вопросам</BackLink>
+      <PageHeader title={question.text} description="Что ответили сотрудники и кому бот задаёт этот вопрос." />
 
-      {/* ТАБЛИЦА: КОМУ ОТПРАВЛЕНО */}
-      <h2 className="text-xl font-bold mb-4 text-gray-900">Аудитория опроса (Кому назначено)</h2>
-      <div className="bg-white border rounded-lg shadow-sm overflow-hidden mb-8">
-        <table className="w-full text-left border-collapse">
-          <thead className="bg-gray-50 border-b">
-            <tr>
-              <th className="p-4 font-medium text-gray-700 w-1/4">Имя сотрудника</th>
-              <th className="p-4 font-medium text-gray-700 w-1/4">Последняя отправка</th>
-              <th className="p-4 font-medium text-gray-700 w-1/2">Последний ответ</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y">
-            {audienceStats.map(stat => {
-              const deliveryDate = stat.lastDelivery 
-                ? formatDateTime(stat.lastDelivery.createdAt, timezone)
-                : "ещё не отправлялся";
-                
-              const answerDate = stat.lastAnswer
-                ? formatDateTime(stat.lastAnswer.createdAt, timezone)
-                : null;
-                
-              const answerText = stat.lastAnswer 
-                ? `${answerDate} — ${stat.lastAnswer.value.length > 50 ? stat.lastAnswer.value.substring(0, 50) + '...' : stat.lastAnswer.value}`
-                : "нет ответа";
-
+      <section className="mb-10">
+        <h2 className="mb-3 text-lg font-semibold">Все ответы</h2>
+        {question.answers.length === 0 ? (
+          <EmptyState icon={MessagesSquare} title="Ответов пока нет">Они появятся здесь, как только кто-то ответит боту.</EmptyState>
+        ) : (
+          <ul className="card divide-y">
+            {question.answers.map((answer) => {
+              const name = answer.user?.name ?? answer.checkIn?.user.name ?? "Неизвестно";
               return (
-                <tr key={stat.user.id} className="hover:bg-gray-50 transition-colors">
-                  <td className="p-4 text-sm font-medium text-gray-900 align-top">{stat.user.name}</td>
-                  <td className="p-4 text-sm text-gray-500 align-top">{deliveryDate}</td>
-                  <td className="p-4 text-sm text-gray-800 align-top">{answerText}</td>
-                </tr>
+                <li key={answer.id} className="p-4 flex gap-3">
+                  <Avatar name={name} />
+                  <div className="min-w-0">
+                    <div className="text-sm"><b className="font-medium">{name}</b> <span className="text-muted ml-1">{formatDateTime(answer.createdAt, timezone)}</span></div>
+                    <p className="whitespace-pre-wrap break-words">{answer.value}</p>
+                  </div>
+                </li>
               );
             })}
-            
-            {audienceStats.length === 0 && (
-              <tr>
-                <td colSpan={3} className="p-4 text-sm text-gray-500 text-center">
-                  Нет активных пользователей, подходящих под критерии.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+          </ul>
+        )}
+      </section>
+
+      <section>
+        <h2 className="flex items-center gap-2 mb-3 text-lg font-semibold">
+          Кому задаётся
+          <Hint about="Кому задаётся">Сотрудники с доступом, которым подходит этот вопрос: когда он приходил в последний раз и что человек ответил.</Hint>
+        </h2>
+        {audienceStats.length === 0 ? (
+          <EmptyState icon={Users} title="Вопрос некому задавать">Нет сотрудников с доступом, которым он подходит.</EmptyState>
+        ) : (
+          <>
+            <p className="mb-3 text-sm text-muted">Хотя бы раз ответили {answered} из {audienceStats.length}.</p>
+            <ul className="card divide-y text-sm">
+              {audienceStats.map(({ user, lastDelivery, lastAnswer }) => (
+                <li key={user.id} className="p-4 grid sm:grid-cols-[12rem_minmax(0,1fr)] gap-x-6 gap-y-1">
+                  <span className="font-medium break-words">{user.name}</span>
+                  <span className="min-w-0">
+                    <span className="block text-muted">{lastDelivery ? `Отправлен ${formatDateTime(lastDelivery.createdAt, timezone)}` : "Ещё не отправлялся"}</span>
+                    {lastAnswer
+                      ? <span className="block truncate" title={lastAnswer.value}>{lastAnswer.value}</span>
+                      : <span className="block text-muted">Ответа нет</span>}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </section>
     </div>
   );
 }

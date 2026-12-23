@@ -3,6 +3,10 @@ import { randomBytes } from "node:crypto";
 import { getSettings, prisma } from "@standup/shared";
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "../lib/auth";
+import { NOT_AVAILABLE, text } from "../lib/form";
+
+const LAST_ADMIN = "Это единственный администратор. Сначала дай права кому-то ещё.";
+const NO_NAME = "Напиши имя сотрудника.";
 
 /** Без админа, который может войти, управлять системой будет некому. */
 async function isLastAdmin(userId: string): Promise<boolean> {
@@ -14,7 +18,8 @@ async function isLastAdmin(userId: string): Promise<boolean> {
 
 export async function createUser(formData: FormData) {
   await requireAdmin();
-  const name = formData.get("name") as string;
+  const name = text(formData, "name");
+  if (!name) return NO_NAME;
   const inviteToken = randomBytes(16).toString("base64url");
   
   // Собираем массив ID ролей
@@ -34,7 +39,8 @@ export async function createUser(formData: FormData) {
 export async function updateUser(formData: FormData) {
   await requireAdmin();
   const id = formData.get("userId") as string;
-  const name = formData.get("name") as string;
+  const name = text(formData, "name");
+  if (!name) return NO_NAME;
   const timezone = formData.get("timezone") as string;
   const workStart = formData.get("workStart") as string;
   const workEnd = formData.get("workEnd") as string;
@@ -61,7 +67,7 @@ export async function toggleUserStatus(formData: FormData) {
   await requireAdmin();
   const id = formData.get("userId") as string;
   const isActive = formData.get("isActive") === "true";
-  if (isActive && await isLastAdmin(id)) return;
+  if (isActive && await isLastAdmin(id)) return LAST_ADMIN;
 
   await prisma.user.update({
     where: { id },
@@ -80,11 +86,13 @@ export async function deleteUser(formData: FormData) {
       include: { _count: { select: { checkIns: true, tasks: true } } }
     });
 
-    if (!user || user._count.checkIns > 0 || user._count.tasks > 0) return;
+    if (!user) return NOT_AVAILABLE;
+    if (user._count.checkIns > 0 || user._count.tasks > 0) return "У сотрудника есть задачи или отчёты. Отключи ему доступ.";
 
     await prisma.user.delete({ where: { id } });
   } catch (error) {
     console.error("Ошибка удаления пользователя:", error);
+    return "Не удалось удалить: с сотрудником связаны другие записи. Отключи ему доступ.";
   }
   revalidatePath("/");
 }
@@ -93,7 +101,7 @@ export async function toggleAdmin(formData: FormData) {
   await requireAdmin();
   const id = formData.get("userId") as string;
   const isAdmin = formData.get("isAdmin") === "true";
-  if (isAdmin && await isLastAdmin(id)) return;
+  if (isAdmin && await isLastAdmin(id)) return LAST_ADMIN;
 
   await prisma.user.update({
     where: { id },

@@ -1,8 +1,10 @@
 import { prisma } from "@standup/shared";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "../../../../lib/auth";
 import TaskListView from "../../../../components/TaskListView";
+import { BackLink, PageHeader } from "../../../../components/ui";
+
+export const metadata = { title: "Задачи сотрудника" };
 
 export default async function UserTasksPage({ params }: { params: Promise<{ id: string }> }) {
   await requireAdmin();
@@ -16,14 +18,10 @@ export default async function UserTasksPage({ params }: { params: Promise<{ id: 
   if (!user) notFound();
 
   return (
-    <div>
-      <div className="mb-6">
-        <Link href="/" className="text-blue-600 hover:underline">← Назад к сотрудникам</Link>
-      </div>
-      
-      <h1 className="text-2xl font-bold mb-6 text-gray-900">Задачи: {user.name}</h1>
-      
-      <TaskListView user={user} />
-    </div>
+    <>
+      <BackLink href="/">Ко всем сотрудникам</BackLink>
+      <PageHeader title={user.name} description="Задачи сотрудника во всех проектах и личные. Статус можно менять прямо здесь." />
+      <TaskListView user={user} emptyText="Поручить новую задачу можно на странице «Проекты»." />
+    </>
   );
 }

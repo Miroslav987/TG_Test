@@ -2,17 +2,29 @@ import Link from "next/link";
 import {
   formatDeadline, formatDraft, getDaySummary, getSettings, toDraft, type DayState, type DaySummary,
 } from "@standup/shared";
+import { Ban, Check, Flame, Hourglass, Moon, Palmtree, Pause, Users, type LucideIcon } from "lucide-react";
+import Hint from "../../components/Hint";
 import StatusSelect from "../../components/StatusSelect";
+import { Avatar, EmptyState, PageHeader } from "../../components/ui";
 import { requireManager } from "../../lib/auth";
 import { formatDateTime, formatTime } from "../../lib/format";
 import { listPeople } from "../../lib/people";
 
-const STATES: Record<DayState, { label: string; color: string }> = {
-  SUBMITTED: { label: "✅ Отчёт сдан", color: "bg-green-100 text-green-800" },
-  MISSING: { label: "⏳ Не сдал(а)", color: "bg-orange-100 text-orange-800" },
-  ABSENT: { label: "🏖 Отсутствует", color: "bg-sky-100 text-sky-800" },
-  PAUSED: { label: "⏸ На паузе", color: "bg-gray-200 text-gray-700" },
-  DAY_OFF: { label: "😴 Выходной", color: "bg-gray-200 text-gray-700" },
+export const metadata = { title: "Итоги дня" };
+
+const HELP = [
+  { title: "Откуда берутся отчёты", text: "Сотрудники рассказывают боту, что сделали за день: кнопкой «Итоги дня», текстом или голосом." },
+  { title: "Ждём отчёт", text: "Сегодня человек работает, но итоги ещё не прислал. Через час после конца его рабочего дня бот напомнит сам." },
+  { title: "Требует внимания", text: "Задачи, которые стоят из-за препятствия, и задачи с прошедшим сроком. Нажми на название, чтобы открыть задачу." },
+  { title: "Та же сводка в Telegram", text: "Бот присылает её администраторам и руководителям проектов вечером. Время выбирает администратор в «Настройках»." },
+];
+
+const STATES: Record<DayState, { label: string; color: string; icon: LucideIcon }> = {
+  MISSING: { label: "Ждём отчёт", color: "bg-warn-soft text-warn-ink", icon: Hourglass },
+  SUBMITTED: { label: "Отчёт сдан", color: "bg-done-soft text-done-ink", icon: Check },
+  ABSENT: { label: "Отсутствует", color: "bg-progress-soft text-progress-ink", icon: Palmtree },
+  PAUSED: { label: "На паузе", color: "bg-todo-soft text-todo-ink", icon: Pause },
+  DAY_OFF: { label: "Выходной", color: "bg-todo-soft text-todo-ink", icon: Moon },
 };
 
 /** Сначала те, кого ждём, потом сдавшие, потом те, кто сегодня не работает. */
@@ -28,55 +40,75 @@ export default async function DailyReportsPage() {
   const people = summary.people.toSorted((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-4 text-gray-900">Итоги дня</h1>
-      <div className="flex flex-wrap gap-2 mb-6 text-sm">
-        <span className="text-gray-500 mr-2">{formatDateTime(now, settings.timezone)}</span>
-        {ORDER.map((state) => {
-          const count = people.filter((person) => person.state === state).length;
-          return count > 0 && <span key={state} className={`px-2 py-0.5 rounded ${STATES[state].color}`}>{STATES[state].label}: {count}</span>;
-        })}
-      </div>
+    <>
+      <PageHeader title="Итоги дня" description={`Что происходит в команде сегодня, ${formatDateTime(now, settings.timezone)}.`} help={HELP} />
 
-      {(blockers.length > 0 || overdue.length > 0) && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-8">
-          {blockers.length > 0 && (
-            <section className="bg-white border border-red-200 rounded-lg p-4 text-sm">
-              <h2 className="font-bold text-red-800 mb-2">⛔ Заблокировано ({blockers.length})</h2>
-              <ul className="space-y-2">
-                {blockers.map(({ id, task, reason, helper, createdAt }) => (
-                  <li key={id}>
-                    <Link href={`/tasks/${task.id}`} className="font-medium hover:text-blue-600">{task.title}</Link>
-                    <div className="text-xs text-gray-500">
-                      {task.assignee?.name ?? "Без исполнителя"} · с {formatDateTime(createdAt, settings.timezone)}{helper && ` · ждёт: ${helper.name}`}
-                    </div>
-                    <div className="text-gray-700">{reason}</div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-          {overdue.length > 0 && (
-            <section className="bg-white border border-orange-200 rounded-lg p-4 text-sm">
-              <h2 className="font-bold text-orange-800 mb-2">🔥 Просрочено ({overdue.length})</h2>
-              <ul className="space-y-2">
-                {overdue.map((task) => (
-                  <li key={task.id}>
-                    <Link href={`/tasks/${task.id}`} className="font-medium hover:text-blue-600">{task.title}</Link>
-                    <div className="text-xs text-gray-500">{task.assignee?.name ?? "Без исполнителя"} · срок {formatDeadline(task.deadline!)}</div>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </div>
+      {people.length === 0 && (
+        <EmptyState icon={Users} title="В проектах пока нет участников">Добавь людей на странице «Проекты», и здесь появятся их отчёты.</EmptyState>
+      )}
+      {people.length > 0 && (
+        <ul className="flex flex-wrap gap-3 mb-8">
+          {ORDER.map((state) => {
+            const count = people.filter((person) => person.state === state).length;
+            const { label, color, icon: Icon } = STATES[state];
+            return count > 0 && (
+              <li key={state} className="card flex items-center gap-3 pl-3 pr-5 py-3">
+                <span className={`grid place-items-center size-10 rounded-lg ${color}`}><Icon className="size-5" /></span>
+                <span><b className="block text-xl font-semibold leading-tight">{count}</b><span className="text-sm text-muted">{label}</span></span>
+              </li>
+            );
+          })}
+        </ul>
       )}
 
-      {people.length === 0 && <p className="text-gray-500 bg-white p-6 rounded-lg border">В проектах пока нет участников.</p>}
-      <div className="space-y-6">
+      {(blockers.length > 0 || overdue.length > 0) && (
+        <section className="mb-10">
+          <h2 className="mb-3 text-lg font-semibold">Требует внимания</h2>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+            {blockers.length > 0 && (
+              <div className="card p-5 text-sm">
+                <h3 className="flex items-center gap-2 mb-3 font-semibold text-blocked-ink">
+                  <Ban className="size-[18px]" />Заблокировано: {blockers.length}
+                  <Hint about="Заблокировано">Работа стоит, потому что сотруднику что-то мешает. Открой задачу и нажми «Решено», когда препятствие устранено.</Hint>
+                </h3>
+                <ul className="divide-y">
+                  {blockers.map(({ id, task, reason, helper, createdAt }) => (
+                    <li key={id} className="py-3 first:pt-0 last:pb-0">
+                      <Link href={`/tasks/${task.id}`} className="link">{task.title}</Link>
+                      <div className="break-words">{reason}</div>
+                      <div className="text-xs text-muted mt-0.5">
+                        {task.assignee?.name ?? "Без исполнителя"} · с {formatDateTime(createdAt, settings.timezone)}{helper && ` · ждёт: ${helper.name}`}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {overdue.length > 0 && (
+              <div className="card p-5 text-sm">
+                <h3 className="flex items-center gap-2 mb-3 font-semibold text-blocked-ink">
+                  <Flame className="size-[18px]" />Просрочено: {overdue.length}
+                  <Hint about="Просрочено">Срок прошёл, а задача ещё не выполнена. Срок и исполнителя можно изменить на странице «Проекты».</Hint>
+                </h3>
+                <ul className="divide-y">
+                  {overdue.map((task) => (
+                    <li key={task.id} className="py-3 first:pt-0 last:pb-0">
+                      <Link href={`/tasks/${task.id}`} className="link">{task.title}</Link>
+                      <div className="text-xs text-muted mt-0.5">{task.assignee?.name ?? "Без исполнителя"} · срок был {formatDeadline(task.deadline!)}</div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      {people.length > 0 && <h2 className="mb-3 text-lg font-semibold">Отчёты по людям</h2>}
+      <div className="space-y-4">
         {people.map((person) => <PersonCard key={person.user.id} person={person} helpers={helpers} />)}
       </div>
-    </div>
+    </>
   );
 }
 
@@ -89,69 +121,72 @@ function PersonCard({ person, helpers }: { person: DaySummary["people"][number];
   // Причина отсутствия бывает личной, поэтому здесь её не показываем
   const away = [...(absence ? [absence] : []), ...partialAbsences].map((item) => formatDraft(toDraft(item, user.timezone))).join("; ");
 
+  const { label, color, icon: Icon } = STATES[state];
+
   return (
-    <div className="bg-white border rounded-lg shadow-sm overflow-hidden">
-      <div className={`bg-gray-50 px-4 py-3 flex flex-wrap justify-between items-center gap-2 ${hasDetails ? "border-b" : ""}`}>
-        <h3 className="font-bold text-gray-800 text-lg">{user.name}</h3>
-        <div className="flex items-center gap-2 text-xs">
-          {away && <span className="text-gray-500">{away}</span>}
-          <span className={`px-2 py-1 rounded font-medium ${STATES[state].color}`}>{STATES[state].label}</span>
+    <article className="card">
+      <div className="p-4 sm:px-5 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Avatar name={user.name} />
+        <div className="grow min-w-0">
+          <h3 className="font-semibold truncate">{user.name}</h3>
+          {away && <p className="text-sm text-muted">{away}</p>}
         </div>
+        <span className={`badge ${color}`}><Icon />{label}</span>
       </div>
 
       {hasDetails && (
-        <div className="p-5 flex flex-col md:flex-row gap-6">
-          <div className="flex-1">
-            <Heading>Текст отчёта</Heading>
+        <div className="border-t p-4 sm:p-5 grid md:grid-cols-2 gap-x-8 gap-y-6 text-sm">
+          <div className="min-w-0">
+            <Heading>Отчёт</Heading>
             {reports.map((report) => (
-              <div key={report.id} className="mb-3">
-                <div className="text-xs text-gray-500 mb-1">{formatTime(report.createdAt, user.timezone)}</div>
-                <div className="bg-gray-50 p-4 rounded border text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">
+              <div key={report.id} className="mb-4 last:mb-0">
+                <div className="text-xs text-muted mb-0.5">{formatTime(report.createdAt, user.timezone)}</div>
+                <div className="whitespace-pre-wrap break-words leading-relaxed">
                   {report.answers.map((answer) => answer.value).join("\n\n") || "Без текста, только задачи"}
                 </div>
               </div>
             ))}
-            {reports.length === 0 && <p className="text-sm text-gray-400 italic">Отчёта пока нет.</p>}
+            {reports.length === 0 && <p className="text-muted">Отчёта пока нет.</p>}
           </div>
 
-          <div className="flex-1">
+          <div className="min-w-0 space-y-6">
             {(plannedTasks.length > 0 || planAnswers.length > 0) && (
-              <div className="mb-5">
+              <div>
                 <Heading>План на день{plannedTasks.length > 0 && `: сделано ${plannedDone} из ${plannedTasks.length}`}</Heading>
-                {planAnswers.map((answer) => <p key={answer.id} className="text-sm whitespace-pre-wrap mb-2">{answer.value}</p>)}
+                {planAnswers.map((answer) => <p key={answer.id} className="whitespace-pre-wrap break-words mb-2">{answer.value}</p>)}
                 <TaskRows tasks={plannedTasks} helpers={helpers} />
               </div>
             )}
-            <Heading>{plannedTasks.length > 0 ? "Другие задачи за сегодня" : "Задачи за сегодня"}</Heading>
-            {otherTasks.length > 0
-              ? <TaskRows tasks={otherTasks} helpers={helpers} />
-              : <p className="text-sm text-gray-400 italic">Движений по задачам не было.</p>}
+            <div>
+              <Heading>{plannedTasks.length > 0 ? "Другие задачи за сегодня" : "Задачи за сегодня"}</Heading>
+              {otherTasks.length > 0
+                ? <TaskRows tasks={otherTasks} helpers={helpers} />
+                : <p className="text-muted">Сегодня задачи не менялись.</p>}
+            </div>
           </div>
         </div>
       )}
-    </div>
+    </article>
   );
 }
 
-const Heading = ({ children }: { children: React.ReactNode }) => (
-  <h4 className="text-sm font-semibold text-gray-500 mb-2 uppercase tracking-wide">{children}</h4>
-);
+const Heading = ({ children }: { children: React.ReactNode }) => <h4 className="mb-2 font-semibold">{children}</h4>;
 
 function TaskRows({ tasks, helpers }: {
   tasks: DaySummary["people"][number]["plannedTasks"];
   helpers: Awaited<ReturnType<typeof listPeople>>;
 }) {
   return (
-    <div className="space-y-2">
+    <ul className="divide-y">
       {tasks.map((task) => (
-        <div key={task.id} className="text-sm p-3 border rounded flex flex-wrap justify-between items-center gap-2 bg-gray-50">
-          <div>
-            <Link href={`/tasks/${task.id}`} className="font-medium text-gray-900 hover:text-blue-600">{task.title}</Link>
-            <div className="text-xs text-gray-500 mt-1">📁 {task.project?.name ?? "Без проекта"}</div>
+        <li key={task.id} className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap justify-between items-center gap-x-3 gap-y-2">
+          <div className="min-w-0 basis-40 grow">
+            <Link href={`/tasks/${task.id}`} className="link">{task.title}</Link>
+            <div className="text-xs text-muted">{task.project?.name ?? "Без проекта"}</div>
           </div>
-          <StatusSelect taskId={task.id} currentStatus={task.status} helpers={helpers} />
-        </div>
+          <StatusSelect taskId={task.id} title={task.title} currentStatus={task.status} helpers={helpers} />
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }

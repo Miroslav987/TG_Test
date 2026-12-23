@@ -3,9 +3,18 @@ import {
   calendarUsersWhere, findAbsenceOn, findPartialAbsencesOn, formatDateStr, formatDraft, fromDateStr, getSettings, isDateStr, isoDayOf, prisma,
   safeTimezone, shiftDateStr, toDateStr, toDraft,
 } from "@standup/shared";
+import { ChevronLeft, ChevronRight, Palmtree } from "lucide-react";
+import { PageHeader, Tabs } from "../../components/ui";
 import { requireUser } from "../../lib/auth";
+import { DAY_NAMES } from "../../lib/format";
 
-const DAY_NAMES = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+export const metadata = { title: "Календарь отсутствий" };
+
+const HELP = [
+  { title: "Как отметить своё отсутствие", text: "Напиши боту: «завтра выходной» или «в пятницу уйду в 15:00». Подойдёт и команда /absence. Изменить или отменить можно кнопкой «Мои отсутствия»." },
+  { title: "Кого здесь видно", text: "Тебя и коллег по общим проектам. Администратор видит всех." },
+  { title: "Кто видит причину", text: "Только сам человек и администраторы: наведи мышь на отмеченный день. Остальные видят лишь даты." },
+];
 
 function getRange(view: "week" | "month", date: string) {
   if (view === "week") {
@@ -40,31 +49,39 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
   });
 
   const link = (nextView: string, nextDate: string) => `/calendar?view=${nextView}&date=${nextDate}`;
-  const buttonClass = "px-3 py-1.5 border rounded text-sm bg-white hover:bg-gray-50";
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-6">Календарь отсутствий</h1>
-      <div className="flex flex-wrap items-center gap-2 mb-4">
-        <Link href={link(view, shiftDateStr(first, -1))} className={buttonClass} aria-label="Раньше">←</Link>
-        <Link href={link(view, today)} className={buttonClass}>Сегодня</Link>
-        <Link href={link(view, shiftDateStr(last, 1))} className={buttonClass} aria-label="Позже">→</Link>
-        <span className="font-medium mx-2">{formatDateStr(first)} – {formatDateStr(last)}</span>
-        {(["week", "month"] as const).map((option) => (
-          <Link key={option} href={link(option, date)} className={`${buttonClass} ${view === option ? "!bg-blue-100 text-blue-700 border-blue-300" : ""}`}>
-            {option === "week" ? "Неделя" : "Месяц"}
-          </Link>
-        ))}
+    <>
+      <PageHeader title="Календарь отсутствий" description="Кто из коллег и когда не работает. Проверь его, прежде чем назначить встречу или срок." help={HELP} />
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <Tabs
+          label="Период"
+          items={(["week", "month"] as const).map((option) => ({
+            href: link(option, date), label: option === "week" ? "Неделя" : "Месяц", isActive: view === option,
+          }))}
+        />
+        <div className="flex items-center gap-1.5">
+          <Link href={link(view, shiftDateStr(first, -1))} className="btn btn-secondary px-2.5" aria-label="Раньше"><ChevronLeft /></Link>
+          <Link href={link(view, today)} className="btn btn-secondary">Сегодня</Link>
+          <Link href={link(view, shiftDateStr(last, 1))} className="btn btn-secondary px-2.5" aria-label="Позже"><ChevronRight /></Link>
+        </div>
+        <span className="font-semibold">{formatDateStr(first)} – {formatDateStr(last)}</span>
       </div>
 
-      <div className="bg-white border rounded-lg shadow-sm overflow-x-auto">
-        <table className="w-full text-xs border-collapse">
+      <ul className="flex flex-wrap gap-x-5 gap-y-2 mb-4 text-sm text-muted">
+        <li className="flex items-center gap-2"><span className="grid place-items-center size-6 rounded bg-[#b9d3f7] text-progress-ink"><Palmtree className="size-4" /></span>Нет весь день</li>
+        <li className="flex items-center gap-2"><span className="size-6 rounded bg-warn-soft border border-[#efd2a8]" />Нет часть дня</li>
+        <li className="flex items-center gap-2"><span className="size-6 rounded bg-[#e9eeee] border" />Выходной по графику</li>
+      </ul>
+
+      <div className="card overflow-x-auto">
+        <table className="w-full text-sm border-collapse">
           <thead>
-            <tr className="bg-gray-50 border-b">
-              <th className="p-2 text-left font-medium sticky left-0 bg-gray-50">Сотрудник</th>
+            <tr className="border-b">
+              <th className="sticky left-0 bg-surface px-4 py-2 text-left font-medium text-muted">Сотрудник</th>
               {days.map((day) => (
-                <th key={day} className={`p-1 font-medium text-center ${day === today ? "text-blue-700 bg-blue-50" : "text-gray-600"}`}>
-                  {DAY_NAMES[isoDayOf(day)]}<br />{Number(day.slice(8))}
+                <th key={day} aria-current={day === today ? "date" : undefined} className={`px-1 py-2 border-l text-center text-xs font-medium ${day === today ? "bg-brand text-white" : "text-muted"}`}>
+                  {DAY_NAMES[isoDayOf(day)]}<br /><span className="text-sm">{Number(day.slice(8))}</span>
                 </th>
               ))}
             </tr>
@@ -74,7 +91,7 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
               const timezone = safeTimezone(person.timezone);
               return (
                 <tr key={person.id}>
-                  <td className="p-2 font-medium whitespace-nowrap sticky left-0 bg-white">{person.name}</td>
+                  <td className="sticky left-0 bg-surface px-4 py-2.5 font-medium max-w-36 sm:max-w-56 truncate">{person.name}</td>
                   {days.map((day) => {
                     const absence = findAbsenceOn(person.absences, timezone, day);
                     const partial = findPartialAbsencesOn(person.absences, timezone, day);
@@ -83,10 +100,10 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
                     const title = shown.map((item) =>
                       formatDraft(toDraft(item, timezone)) + ((user.isAdmin || person.id === user.id) && item.reason ? ` — ${item.reason}` : "")).join("; ");
                     const isDayOff = !person.workDays.includes(isoDayOf(day));
-                    const color = absence ? "bg-sky-200" : partial.length > 0 ? "bg-amber-100" : isDayOff ? "bg-gray-200" : "";
+                    const color = absence ? "bg-[#b9d3f7] text-progress-ink" : partial.length > 0 ? "bg-warn-soft text-warn-ink" : isDayOff ? "bg-[#e9eeee]" : "";
                     return (
-                      <td key={day} title={title || undefined} className={`p-1 text-center border-l min-w-7 ${color}`}>
-                        {absence ? "🏖" : partial.map((item) => `${item.startTime}–${item.endTime}`).join(", ")}
+                      <td key={day} title={title || undefined} className={`p-1 text-center text-xs border-l ${view === "week" ? "min-w-16" : "min-w-8"} ${color}`}>
+                        {absence ? <Palmtree className="size-4 mx-auto" aria-label={title} /> : partial.map((item) => `${item.startTime}–${item.endTime}`).join(", ")}
                       </td>
                     );
                   })}
@@ -94,16 +111,11 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
               );
             })}
             {people.length === 0 && (
-              <tr><td colSpan={days.length + 1} className="p-4 text-gray-500 text-center">Показывать пока некого.</td></tr>
+              <tr><td colSpan={days.length + 1} className="p-8 text-muted text-center">Показывать пока некого.</td></tr>
             )}
           </tbody>
         </table>
       </div>
-      <div className="flex flex-wrap gap-4 mt-3 text-xs text-gray-600">
-        <span><span className="inline-block w-3 h-3 bg-sky-200 align-middle mr-1" />Нет весь день</span>
-        <span><span className="inline-block w-3 h-3 bg-amber-100 border align-middle mr-1" />Нет часть дня</span>
-        <span><span className="inline-block w-3 h-3 bg-gray-200 align-middle mr-1" />Выходной по графику</span>
-      </div>
-    </div>
+    </>
   );
 }

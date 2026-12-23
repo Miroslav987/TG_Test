@@ -1,8 +1,10 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { prisma, readableUsersWhere } from "@standup/shared";
+import { BackLink, PageHeader } from "../../../components/ui";
 import { requireUser } from "../../../lib/auth";
 import { formatDateTime } from "../../../lib/format";
+
+export const metadata = { title: "Отчёт" };
 
 /** Один отчёт или план. Сюда ведут ссылки из ответов бота на вопросы о данных. */
 export default async function CheckInPage({ params }: { params: Promise<{ id: string }> }) {
@@ -16,19 +18,21 @@ export default async function CheckInPage({ params }: { params: Promise<{ id: st
   if (!checkIn) notFound();
 
   return (
-    <div className="bg-white border rounded-lg shadow-sm p-6 max-w-2xl">
-      <h1 className="text-2xl font-bold">{checkIn.type === "MORNING" ? "План на день" : "Итоги дня"}</h1>
-      <p className="text-sm text-gray-500 mb-4">{checkIn.user.name}, {formatDateTime(checkIn.createdAt, checkIn.user.timezone)}</p>
-      <div className="space-y-4 text-sm">
+    <div className="max-w-2xl">
+      <BackLink href="/my-tasks">К моим задачам</BackLink>
+      <PageHeader
+        title={checkIn.type === "MORNING" ? "План на день" : "Итоги дня"}
+        description={`${checkIn.user.name}, ${formatDateTime(checkIn.createdAt, checkIn.user.timezone)}`}
+      />
+      <div className="card p-5 sm:p-6 space-y-5">
         {checkIn.answers.map((answer) => (
           <div key={answer.id}>
-            {answer.question && <div className="font-medium text-gray-600 mb-1">{answer.question.text}</div>}
-            <p className="whitespace-pre-wrap">{answer.value}</p>
+            {answer.question && <div className="text-sm font-medium text-muted mb-1">{answer.question.text}</div>}
+            <p className="whitespace-pre-wrap break-words">{answer.value}</p>
           </div>
         ))}
-        {checkIn.answers.length === 0 && <p className="text-gray-500">Без текста, только задачи.</p>}
+        {checkIn.answers.length === 0 && <p className="text-muted">Без текста, только задачи.</p>}
       </div>
-      <Link href="/my-tasks" className="inline-block mt-6 text-sm text-blue-600 hover:underline">К моим задачам</Link>
     </div>
   );
 }

@@ -1,11 +1,20 @@
-import Link from "next/link";
 import { ownTasksWhere, prisma, safeTimezone, toDateStr, visibleProjectsWhere, isManager } from "@standup/shared";
 import Board from "../../components/Board";
+import { PageHeader, Tabs } from "../../components/ui";
 import { requireUser } from "../../lib/auth";
 import { listPeople } from "../../lib/people";
 
 /** Сколько дней выполненная задача остаётся на доске. */
 const DONE_DAYS = 14;
+
+export const metadata = { title: "Доска" };
+
+const HELP = [
+  { title: "Переместить задачу", text: "На компьютере перетащи карточку мышью в другой столбец. На телефоне нажми на цветной статус внизу карточки и выбери новый." },
+  { title: "Четыре столбца", text: "«К выполнению» — ещё не начато. «В работе» — делается сейчас. «Заблокирована» — что-то мешает. «Выполнена» — готово." },
+  { title: "Заблокировать задачу", text: "При переносе в «Заблокирована» нужно написать причину. Можно выбрать, кто поможет: бот напишет этому человеку." },
+  { title: "Куда деваются готовые", text: `Выполненные задачи остаются на доске ${DONE_DAYS} дней, а потом скрываются. Из отчётов они не пропадают.` },
+];
 
 export default async function BoardPage({ searchParams }: { searchParams: Promise<{ project?: string }> }) {
   const user = await requireUser();
@@ -37,17 +46,23 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
     listPeople({ id: { not: user.id } }),
   ]);
 
-  const tab = (isActive: boolean) =>
-    `px-3 py-1.5 border rounded ${isActive ? "bg-blue-100 text-blue-700 border-blue-300" : "bg-white hover:bg-gray-50"}`;
-
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-4">Доска</h1>
+    <>
+      <PageHeader
+        title="Доска"
+        description={project ? `${project.name}: задачи всех участников.` : "Твои задачи по столбцам: от новых к выполненным."}
+        help={HELP}
+      />
       {projects.length > 0 && (
-        <nav className="flex flex-wrap gap-2 mb-4 text-sm" aria-label="Чьи задачи показать">
-          <Link href="/board" className={tab(!project)}>Мои задачи</Link>
-          {projects.map(({ id, name }) => <Link key={id} href={`/board?project=${id}`} className={tab(id === project?.id)}>{name}</Link>)}
-        </nav>
+        <div className="mb-5">
+          <Tabs
+            label="Чьи задачи показать"
+            items={[
+              { href: "/board", label: "Мои задачи", isActive: !project },
+              ...projects.map(({ id, name }) => ({ href: `/board?project=${id}`, label: name, isActive: id === project?.id })),
+            ]}
+          />
+        </div>
       )}
       <Board
         tasks={tasks.map(({ project: taskProject, assignee, blockers, ...task }) => ({
@@ -59,7 +74,6 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
         helpers={helpers}
         today={toDateStr(new Date(), safeTimezone(user.timezone))}
       />
-      <p className="text-xs text-gray-500 mt-3">Выполненные задачи остаются на доске {DONE_DAYS} дней.</p>
-    </div>
+    </>
   );
 }

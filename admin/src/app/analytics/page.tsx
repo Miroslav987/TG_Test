@@ -1,20 +1,29 @@
-import Link from "next/link";
 import { formatDateStr, getAnalytics, getSettings, toDateStr, type Workload } from "@standup/shared";
 import { BarRow, ChartCard, StatTile } from "../../components/charts";
+import { PageHeader, Tabs } from "../../components/ui";
 import { requireManager } from "../../lib/auth";
 
 const PERIODS = [7, 30, 90];
 const DEFAULT_PERIOD = 30;
 const MAX_BLOCKERS = 10;
 
-// Порядок и цвета постоянны: синий всегда «В работе»
+// Цвета те же, что у статусов на остальных страницах
 const SERIES = [
-  { key: "inProgress", label: "В работе", color: "#257de0" },
-  { key: "todo", label: "К выполнению", color: "#f47230" },
-  { key: "blocked", label: "Заблокировано", color: "#00b894" },
+  { key: "inProgress", label: "В работе", color: "var(--color-progress)" },
+  { key: "todo", label: "К выполнению", color: "var(--color-todo)" },
+  { key: "blocked", label: "Заблокировано", color: "var(--color-blocked)" },
 ] as const satisfies { key: keyof Workload; label: string; color: string }[];
 
-const BLUE = SERIES[0].color;
+const BRAND = "var(--color-brand)";
+const RED = "var(--color-blocked)";
+
+export const metadata = { title: "Аналитика" };
+
+const HELP = [
+  { title: "Период", text: "Влияет на долю сданных отчётов, опоздания и время блокировки. Нагрузка, просроченные и заблокированные задачи всегда показаны на сейчас." },
+  { title: "Нагрузка по людям", text: "Чем длиннее полоса, тем больше у человека открытых задач. Много красного — значит, работа стоит." },
+  { title: "Точные числа", text: "Наведи мышь на полосу или открой «Показать таблицей» под графиком." },
+];
 
 const percent = (part: number, whole: number) => Math.round((part / whole) * 100);
 
@@ -44,36 +53,30 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
   const maxAge = Math.max(1, ...blockers.map(({ ageMs }) => ageMs));
 
   return (
-    <div>
-      <h1 className="text-2xl font-bold mb-4">Аналитика</h1>
-      <nav className="flex flex-wrap items-center gap-2 mb-6 text-sm" aria-label="Период">
-        {PERIODS.map((period) => (
-          <Link
-            key={period}
-            href={`/analytics?days=${period}`}
-            aria-current={period === days ? "page" : undefined}
-            className={`px-3 py-1.5 border rounded ${period === days ? "bg-blue-100 text-blue-700 border-blue-300" : "border-gray-300 bg-white hover:bg-gray-50"}`}
-          >
-            {period} дней
-          </Link>
-        ))}
-        <span className="text-gray-500 ml-2">{formatDateStr(data.from)} – {formatDateStr(toDateStr(now, settings.timezone))}</span>
-      </nav>
+    <>
+      <PageHeader title="Аналитика" description={user.isAdmin ? "Кто перегружен, где срываются сроки и как команда сдаёт отчёты." : "Кто перегружен и где срываются сроки. Учтены только проекты, которыми ты руководишь."} help={HELP} />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-6">
+        <Tabs label="Период" items={PERIODS.map((period) => ({ href: `/analytics?days=${period}`, label: `${period} дней`, isActive: period === days }))} />
+        <span className="text-sm text-muted">{formatDateStr(data.from)} – {formatDateStr(toDateStr(now, settings.timezone))}</span>
+      </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <StatTile label="Просрочено сейчас" value={String(overdueTotal)} note="открытых задач" />
+        <StatTile label="Просрочено сейчас" hint="Открытые задачи, у которых срок уже прошёл. От выбранного периода не зависит." value={String(overdueTotal)} note="открытых задач" />
         <StatTile
           label="Закрыто с опозданием"
+          hint="Доля задач, выполненных позже срока. Задачи без срока не считаются."
           value={data.completedWithDeadline > 0 ? `${percent(data.completedLate, data.completedWithDeadline)}%` : "—"}
           note={data.completedWithDeadline > 0 ? `${data.completedLate} из ${data.completedWithDeadline} задач со сроком` : "нет закрытых задач со сроком"}
         />
         <StatTile
           label="Сдано отчётов"
+          hint="Сколько вечерних отчётов сдали из тех, что ожидались. Выходные, отсутствия и паузы не считаются."
           value={expected > 0 ? `${percent(submitted, expected)}%` : "—"}
           note={expected > 0 ? `${submitted} из ${expected}` : "отчётов ещё не было"}
         />
         <StatTile
           label="Среднее время блокировки"
+          hint="Сколько в среднем задача стояла, пока препятствие не сняли."
           value={data.averageBlockedMs === null ? "—" : formatDuration(data.averageBlockedMs)}
           note={data.resolvedBlockers > 0 ? `снято препятствий: ${data.resolvedBlockers}` : "препятствий не снимали"}
         />
@@ -112,7 +115,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
               name={row.name}
               value={row.expected > 0 ? `${percent(row.submitted, row.expected)}%` : "—"}
               segments={row.expected > 0
-                ? [{ label: "Сдано", color: BLUE, value: percent(row.submitted, row.expected), text: `${row.submitted} из ${row.expected}` }]
+                ? [{ label: "Сдано", color: BRAND, value: percent(row.submitted, row.expected), text: `${row.submitted} из ${row.expected}` }]
                 : []}
               max={100}
               hasTrack
@@ -125,14 +128,14 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           subtitle="Открытые задачи с прошедшим сроком"
           columns={["Сотрудник", "Просрочено"]}
           rows={overdue.map((row) => [row.name, row.overdue])}
-          emptyText={overdue.length === 0 ? "Просроченных задач нет 🎉" : null}
+          emptyText={overdue.length === 0 ? "Просроченных задач нет." : null}
         >
           {overdue.map((row) => (
             <BarRow
               key={row.id ?? "none"}
               name={row.name}
               value={String(row.overdue)}
-              segments={[{ label: "Просрочено", color: BLUE, value: row.overdue, text: String(row.overdue) }]}
+              segments={[{ label: "Просрочено", color: RED, value: row.overdue, text: String(row.overdue) }]}
               max={maxOverdue}
             />
           ))}
@@ -143,7 +146,7 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
           subtitle={data.openBlockers.length > MAX_BLOCKERS ? `Первые ${MAX_BLOCKERS} из ${data.openBlockers.length}` : "Препятствия, которые ещё не сняты"}
           columns={["Задача", "Исполнитель", "Что мешает", "Сколько"]}
           rows={blockers.map(({ task, reason, ageMs }) => [task.title, task.assignee?.name ?? "—", reason, formatDuration(ageMs)])}
-          emptyText={blockers.length === 0 ? "Заблокированных задач нет 🎉" : null}
+          emptyText={blockers.length === 0 ? "Заблокированных задач нет." : null}
         >
           {blockers.map(({ id, task, reason, ageMs }) => (
             <BarRow
@@ -151,13 +154,12 @@ export default async function AnalyticsPage({ searchParams }: { searchParams: Pr
               name={task.title}
               href={`/tasks/${task.id}`}
               value={formatDuration(ageMs)}
-              segments={[{ label: task.assignee?.name ?? "Без исполнителя", color: BLUE, value: ageMs, text: reason }]}
+              segments={[{ label: task.assignee?.name ?? "Без исполнителя", color: RED, value: ageMs, text: reason }]}
               max={maxAge}
             />
           ))}
         </ChartCard>
       </div>
-      {!user.isAdmin && <p className="text-xs text-gray-500 mt-4">Учтены только задачи проектов, которыми ты руководишь.</p>}
-    </div>
+    </>
   );
 }
