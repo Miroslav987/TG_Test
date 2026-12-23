@@ -1,5 +1,5 @@
 import { Composer } from "grammy";
-import { actorInclude, isManager, Prisma, prisma } from "@standup/shared";
+import { actorInclude, isManager, Prisma, prisma, webAppRow } from "@standup/shared";
 import type { MyContext } from "../context";
 import { getMainMenuKeyboard } from "../menu";
 import { markBotUnblocked } from "../services/notify";
@@ -72,6 +72,12 @@ generalHandlers.command("start", async (ctx) => {
 generalHandlers.command("menu", (ctx) =>
   ctx.reply("Вот меню 👇", { reply_markup: getMainMenuKeyboard(ctx.user) }));
 
+generalHandlers.command("app", async (ctx) => {
+  const inline_keyboard = webAppRow("📱 Открыть", "/my-tasks");
+  if (inline_keyboard.length === 0) await ctx.reply("Приложение ещё не настроено. Сообщи администратору.");
+  else await ctx.reply("Задачи, доска и календарь прямо в Telegram 👇", { reply_markup: { inline_keyboard } });
+});
+
 export async function showHelp(ctx: MyContext) {
   const lines = [
     "🤖 <b>Что я умею:</b>",
@@ -86,6 +92,8 @@ export async function showHelp(ctx: MyContext) {
     "📝 <b>Итоги дня</b> — рассказать, что сделано, голосом или текстом, в любое время",
     "🏖 /absence — сообщить об отсутствии",
     "🙋 <b>Мои отсутствия</b> — посмотреть и изменить отсутствия",
+    "📱 /app — задачи, доска и календарь прямо в Telegram",
+    "🔎 /ask — спросить о своей работе: «что я делал на прошлой неделе?»",
     "⏸ /pause и /unpause — поставить сообщения на паузу и снять её",
     "",
     "Ещё я напоминаю о сроках и присылаю опросы по расписанию.",
@@ -96,6 +104,7 @@ export async function showHelp(ctx: MyContext) {
       ctx.user.isAdmin ? "👑 <b>Админу:</b>" : "👔 <b>Руководителю проекта:</b>",
       "📤 <b>Назначить задачу</b> — поручить задачу коллеге",
       "🗞 <b>Сводка дня</b> — кто сдал отчёт, что заблокировано и просрочено",
+      "🔎 Спроси меня о команде: «чем занимался Азамат на прошлой неделе?»",
     );
   }
   if (ctx.user.isAdmin) {

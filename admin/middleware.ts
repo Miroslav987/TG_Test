@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { jwtVerify } from 'jose';
+import { endSession, readSession } from './src/lib/session';
 
 /**
  * Проверяет только подпись и срок сессии. Права здесь не решаются: в сессии они
@@ -8,24 +8,21 @@ import { jwtVerify } from 'jose';
  * вызвать каждая страница и каждое серверное действие.
  */
 export async function middleware(request: NextRequest) {
-  const session = request.cookies.get('session')?.value;
+  const { pathname } = request.nextUrl;
+  // Вход внутри Telegram: страница сама проверит подпись и создаст сессию
+  if (pathname === '/app') return NextResponse.next();
+
   const baseUrl = process.env.APP_URL || request.url;
-  const isLoginPage = request.nextUrl.pathname === '/login';
+  const isLoginPage = pathname === '/login';
+  const token = request.cookies.get('session')?.value;
 
-  if (!session) {
-    return isLoginPage ? NextResponse.next() : NextResponse.redirect(new URL('/login', baseUrl));
+  if (await readSession(token)) {
+    return isLoginPage ? NextResponse.redirect(new URL('/', baseUrl)) : NextResponse.next();
   }
-
-  try {
-    await jwtVerify(session, new TextEncoder().encode(process.env.AUTH_SECRET));
-  } catch {
-    // Токен невалиден или истёк. На самой странице входа перенаправлять некуда
-    const response = isLoginPage ? NextResponse.next() : NextResponse.redirect(new URL('/login', baseUrl));
-    response.cookies.delete('session');
-    return response;
-  }
-
-  return isLoginPage ? NextResponse.redirect(new URL('/', baseUrl)) : NextResponse.next();
+  // На самой странице входа перенаправлять некуда
+  const response = isLoginPage ? NextResponse.next() : NextResponse.redirect(new URL('/login', baseUrl));
+  if (token) endSession(response);
+  return response;
 }
 
 export const config = {

@@ -94,11 +94,14 @@ function isValidHtml(text: string): boolean {
 export const gemini = {
   /** Число вместо ответа — код ошибки сервера. */
   replies: [] as (string | object | number)[],
+  /** Тексты запросов к модели по порядку. */
+  prompts: [] as string[],
   install() {
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
       const url = String(input instanceof Request ? input.url : input);
       if (!url.includes("generativelanguage.googleapis.com")) return realFetch(input, init);
+      gemini.prompts.push(JSON.parse(String(init?.body)).contents?.[0]?.parts?.map((part: any) => part.text ?? "").join("\n") ?? "");
       const reply = gemini.replies.shift();
       if (reply === undefined) return new Response("no reply", { status: 500 });
       if (typeof reply === "number") return new Response("error", { status: reply });

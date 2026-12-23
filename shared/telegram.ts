@@ -1,4 +1,8 @@
+import type { WebAppButton } from "./webApp";
+
 const SEND_TIMEOUT_MS = 15_000;
+
+export type InlineButton = { text: string; callback_data: string } | WebAppButton;
 
 /** Адрес Bot API. Переопределяется для собственного Bot API сервера и для тестов. */
 export function getTelegramApiRoot(): string {
@@ -17,7 +21,7 @@ export function escapeHtml(text: string): string {
 export async function sendTelegramMessage(
   telegramId: bigint | string | number,
   html: string,
-  keyboard?: { text: string; callback_data: string }[][]
+  keyboard?: InlineButton[][]
 ): Promise<boolean> {
   try {
     const response = await fetch(`${getTelegramApiRoot()}/bot${process.env.BOT_TOKEN}/sendMessage`, {

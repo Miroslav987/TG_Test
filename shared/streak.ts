@@ -5,6 +5,9 @@ import { findAbsenceOn } from "./schedule";
 
 const MAX_STREAK_DAYS = 400;
 
+export const isPausedOn = (pauses: Pick<Pause, "startedAt" | "endsAt">[], timezone: string, dateStr: string) =>
+  pauses.some(({ startedAt, endsAt }) => toDateStr(startedAt, timezone) <= dateStr && dateStr <= toDateStr(endsAt, timezone));
+
 /**
  * Сколько отчётов подряд сдано без пропусков. Выходные, отсутствия и дни на паузе
  * серию не прерывают. Сегодняшний день без отчёта её тоже ещё не прерывает.
@@ -17,15 +20,12 @@ export function countStreak(
   today: string,
 ): number {
   const { timezone, workDays } = user;
-  const isPaused = (date: string) => pauses.some(({ startedAt, endsAt }) =>
-    toDateStr(startedAt, timezone) <= date && date <= toDateStr(endsAt, timezone));
-
   let streak = 0;
   for (let daysAgo = 0; daysAgo < MAX_STREAK_DAYS; daysAgo++) {
     const date = shiftDateStr(today, -daysAgo);
     if (reportedDates.has(date)) streak++;
     else if (daysAgo > 0 && workDays.includes(isoDayOf(date)) &&
-      !findAbsenceOn(absences, timezone, date) && !isPaused(date)) break;
+      !findAbsenceOn(absences, timezone, date) && !isPausedOn(pauses, timezone, date)) break;
   }
   return streak;
 }

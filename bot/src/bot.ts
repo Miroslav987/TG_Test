@@ -21,6 +21,7 @@ import { absenceActions, absenceHandlers } from "./handlers/absences";
 import { generalHandlers } from "./handlers/general";
 import { intentHandlers } from "./handlers/intents";
 import { projectActions, projectHandlers } from "./handlers/projects";
+import { questionHandlers } from "./handlers/questions";
 import { surveyHandlers } from "./handlers/surveys";
 import { taskActions, taskHandlers } from "./handlers/tasks";
 import { isMenuText } from "./menu";
@@ -106,7 +107,7 @@ export function createBot(token: string, client?: ApiClientOptions): Bot<MyConte
   }
 
   // intentHandlers последним: он забирает любой оставшийся текст
-  bot.use(generalHandlers, taskHandlers, projectHandlers, absenceHandlers, surveyHandlers, intentHandlers);
+  bot.use(generalHandlers, taskHandlers, projectHandlers, absenceHandlers, surveyHandlers, questionHandlers, intentHandlers);
 
   bot.on("callback_query", (ctx) => ctx.answerCallbackQuery("Эта кнопка уже неактуальна. Открой /menu.").catch(() => {}));
 

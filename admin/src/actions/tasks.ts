@@ -37,6 +37,19 @@ export async function createTask(formData: FormData) {
   refresh();
 }
 
+/** Своя задача: её создаёт для себя любой сотрудник, в своём проекте или без него. */
+export async function createOwnTask(formData: FormData) {
+  const user = await requireUser();
+  const title = text(formData, "title", MAX_TITLE_LENGTH);
+  const projectId = text(formData, "projectId");
+  if (!title) return;
+  const isOwnProject = !projectId ||
+    (await prisma.project.count({ where: { id: projectId, isActive: true, users: { some: { id: user.id } } } })) > 0;
+  if (!isOwnProject) return;
+  await createTaskRecord({ title, projectId, assigneeId: user.id, createdById: user.id, deadline: deadline(formData) });
+  refresh();
+}
+
 /** Правка из карточки проекта: доступна только тому, кто руководит проектом. */
 export async function updateTask(formData: FormData) {
   const user = await requireManager();

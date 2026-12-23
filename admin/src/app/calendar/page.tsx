@@ -1,9 +1,9 @@
 import Link from "next/link";
 import {
-  findAbsenceOn, findPartialAbsencesOn, formatDateStr, formatDraft, fromDateStr, getSettings, isDateStr, isoDayOf, prisma,
-  safeTimezone, shiftDateStr, toDateStr, toDraft, visibleUsersWhere,
+  calendarUsersWhere, findAbsenceOn, findPartialAbsencesOn, formatDateStr, formatDraft, fromDateStr, getSettings, isDateStr, isoDayOf, prisma,
+  safeTimezone, shiftDateStr, toDateStr, toDraft,
 } from "@standup/shared";
-import { requireManager } from "../../lib/auth";
+import { requireUser } from "../../lib/auth";
 
 const DAY_NAMES = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 
@@ -19,7 +19,7 @@ function getRange(view: "week" | "month", date: string) {
 }
 
 export default async function CalendarPage({ searchParams }: { searchParams: Promise<{ view?: string; date?: string }> }) {
-  const user = await requireManager();
+  const user = await requireUser();
   const params = await searchParams;
   const settings = await getSettings();
   const today = toDateStr(new Date(), settings.timezone);
@@ -31,7 +31,7 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
   for (let day = first; day <= last; day = shiftDateStr(day, 1)) days.push(day);
 
   const people = await prisma.user.findMany({
-    where: { isActive: true, ...visibleUsersWhere(user) },
+    where: { isActive: true, ...calendarUsersWhere(user) },
     include: {
       // Запас в сутки: границы отсутствия считаются в поясе сотрудника
       absences: { where: { status: "ACTIVE", endDate: { gte: fromDateStr(shiftDateStr(first, -1), settings.timezone) } } },
@@ -79,9 +79,9 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
                     const absence = findAbsenceOn(person.absences, timezone, day);
                     const partial = findPartialAbsencesOn(person.absences, timezone, day);
                     const shown = absence ? [absence] : partial;
-                    // Причину видит только администратор: она бывает личной
+                    // Причина бывает личной: её видят только сам человек и администратор
                     const title = shown.map((item) =>
-                      formatDraft(toDraft(item, timezone)) + (user.isAdmin && item.reason ? ` — ${item.reason}` : "")).join("; ");
+                      formatDraft(toDraft(item, timezone)) + ((user.isAdmin || person.id === user.id) && item.reason ? ` — ${item.reason}` : "")).join("; ");
                     const isDayOff = !person.workDays.includes(isoDayOf(day));
                     const color = absence ? "bg-sky-200" : partial.length > 0 ? "bg-amber-100" : isDayOff ? "bg-gray-200" : "";
                     return (
@@ -94,7 +94,7 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
               );
             })}
             {people.length === 0 && (
-              <tr><td colSpan={days.length + 1} className="p-4 text-gray-500 text-center">В проектах пока нет участников.</td></tr>
+              <tr><td colSpan={days.length + 1} className="p-4 text-gray-500 text-center">Показывать пока некого.</td></tr>
             )}
           </tbody>
         </table>

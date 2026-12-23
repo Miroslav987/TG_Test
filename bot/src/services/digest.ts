@@ -1,7 +1,7 @@
 import { InlineKeyboard, type Api } from "grammy";
 import { formatInTimeZone } from "date-fns-tz";
 import {
-  escapeHtml, formatDeadline, formatDraft, getDaySummary, isReachable, prisma, startOfDayInTz, toDateStr, toDraft,
+  escapeHtml, formatDeadline, formatDraft, getDaySummary, isReachable, prisma, startOfDayInTz, toDateStr, toDraft, webAppRow,
   type Actor, type DaySummary, type User,
 } from "@standup/shared";
 import { isBlockedError } from "../utils/telegramErrors";
@@ -76,10 +76,16 @@ export async function buildDigest(actor: Actor, timezone: string, now: Date): Pr
   return {
     text: joinLines(lines),
     // Дата в кнопке: вчерашняя сводка не должна рассылать напоминания за сегодня
-    keyboard: canNudge
-      ? new InlineKeyboard().text("🔔 Напомнить всем, кто не сдал", `nudge_${toDateStr(now, timezone)}`)
-      : undefined,
+    keyboard: buildKeyboard(canNudge ? `nudge_${toDateStr(now, timezone)}` : null),
   };
+}
+
+function buildKeyboard(nudgeData: string | null): InlineKeyboard | undefined {
+  const rows = [
+    ...(nudgeData ? [[InlineKeyboard.text("🔔 Напомнить всем, кто не сдал", nudgeData)]] : []),
+    ...webAppRow("📱 Подробнее", "/daily-reports"),
+  ];
+  return rows.length > 0 ? new InlineKeyboard(rows) : undefined;
 }
 
 export const sendDigest = (api: Api, telegramId: bigint, { text, keyboard }: Digest) =>

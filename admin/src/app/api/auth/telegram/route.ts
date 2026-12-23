@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { prisma } from '@standup/shared';
-import { SignJWT } from 'jose';
+import { startSession } from '../../../../lib/session';
 
 export const dynamic = 'force-dynamic';
 
@@ -42,25 +42,7 @@ export async function GET(request: Request) {
     return NextResponse.redirect(new URL('/login?error=denied', baseUrl));
   }
 
-  const secret = new TextEncoder().encode(process.env.AUTH_SECRET);
-  const token = await new SignJWT({ 
-    userId: user.id, 
-    name: user.name, 
-    isAdmin: user.isAdmin
-  })
-    .setProtectedHeader({ alg: 'HS256' })
-    .setSubject(user.id)
-    .setExpirationTime('30d')
-    .sign(secret);
-
   const response = NextResponse.redirect(new URL('/', baseUrl));
-  response.cookies.set('session', token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 30 * 24 * 60 * 60,
-    path: '/',
-  });
-
+  await startSession(response, { userId: user.id, isWebApp: false });
   return response;
 }

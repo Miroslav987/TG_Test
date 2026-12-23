@@ -10,6 +10,7 @@ import { transcribeVoice } from "../utils/voice";
 import { findUpcomingAbsences } from "./absences";
 import { showHelp } from "./general";
 import { showMyProjects } from "./projects";
+import { askData } from "./questions";
 import { showMyTasks } from "./tasks";
 
 /** Свободный текст и голосовые вне диалогов: бот угадывает намерение и переспрашивает. */
@@ -35,13 +36,14 @@ async function recognizeIntent(text: string, projects: UserProject[], today: str
 Проекты пользователя: ${JSON.stringify(projects.map(({ name }) => name))}
 Проанализируй сообщение пользователя и верни СТРОГО JSON без markdown-обёртки и пояснений:
 {
-  "intent": "NEW_TASK" | "NEW_PROJECT" | "MY_TASKS" | "MY_PROJECTS" | "NEW_ABSENCE" | "MODIFY_ABSENCE" | "CANCEL_ABSENCE" | "VIEW_REPORTS" | "EVENING_REPORT" | "HELP" | "UNKNOWN",
+  "intent": "NEW_TASK" | "NEW_PROJECT" | "MY_TASKS" | "MY_PROJECTS" | "NEW_ABSENCE" | "MODIFY_ABSENCE" | "CANCEL_ABSENCE" | "VIEW_REPORTS" | "EVENING_REPORT" | "ASK_DATA" | "HELP" | "UNKNOWN",
   "taskTitle": "строка или null (только если intent NEW_TASK — сама суть задачи, без упоминания проекта и срока)",
   "projectName": "строка или null (только если intent NEW_TASK и в сообщении явно назван проект: если он есть в списке, возьми название оттуда, иначе — как в сообщении)",
   "deadline": только если intent NEW_TASK — ${DEADLINE_RULES},
   "projectTitle": "строка или null (только если intent NEW_PROJECT — название проекта, если явно названо)"
 }
 Правило для EVENING_REPORT: выбирай его, если пользователь подводит итоги дня: что сделал, что перенёс, какие новые задачи появились, или отчитывается за день.
+Правило для ASK_DATA: вопрос о работе людей или проектов, на который можно ответить по прошлым отчётам и задачам: кто чем занимался, что сделано за период, что мешало, кто отсутствовал. Просьба просто показать список своих открытых задач — это MY_TASKS, а просьба сформировать отчёт — VIEW_REPORTS.
 Если сообщение не похоже ни на одно намерение, выбирай UNKNOWN.
 Сообщение: «${text}»`;
   const result = await getGeminiModel({ json: true }).generateContent(prompt);
@@ -122,6 +124,9 @@ async function handleIncomingText(ctx: MyContext, text: string) {
       return;
     case "MY_PROJECTS":
       await showMyProjects(ctx);
+      return;
+    case "ASK_DATA":
+      await askData(ctx, text);
       return;
     case "HELP":
       await showHelp(ctx);

@@ -40,6 +40,30 @@ export const canViewTask = (actor: Actor, task: TaskOwnership) =>
 export const visibleUsersWhere = (actor: Actor): Prisma.UserWhereInput =>
   actor.isAdmin ? {} : { projects: { some: { id: { in: managedProjectIds(actor) } } } };
 
+// Для админа условия ниже пустые, а Prisma отбрасывает пустое условие внутри OR.
+// Поэтому «доступное руководителю или своё» собирается здесь, а не там, где нужно.
+
+/** Чьи отчёты можно читать: свои и сотрудников, которых видит руководитель. */
+export const readableUsersWhere = (actor: Actor): Prisma.UserWhereInput =>
+  actor.isAdmin ? {} : { OR: [{ id: actor.id }, visibleUsersWhere(actor)] };
+
+/** Проекты, которыми человек руководит или в которых участвует. */
+export const readableProjectsWhere = (actor: Actor): Prisma.ProjectWhereInput =>
+  actor.isAdmin ? {} : { OR: [visibleProjectsWhere(actor), { users: { some: { id: actor.id } } }] };
+
+/** Свои задачи и задачи проектов, которыми человек руководит. */
+export const readableTasksWhere = (actor: Actor): Prisma.TaskWhereInput =>
+  actor.isAdmin ? {} : { OR: [visibleTasksWhere(actor), ownTasksWhere(actor.id)] };
+
+/** Чьи отсутствия видны в календаре: свои и коллег по общим проектам. Причины показываем отдельно. */
+export const calendarUsersWhere = (actor: Actor): Prisma.UserWhereInput =>
+  actor.isAdmin ? {} : {
+    OR: [
+      readableUsersWhere(actor),
+      { projects: { some: { isActive: true, users: { some: { id: actor.id } } } } },
+    ],
+  };
+
 export const visibleProjectsWhere = (actor: Actor): Prisma.ProjectWhereInput =>
   actor.isAdmin ? {} : { id: { in: managedProjectIds(actor) } };
 

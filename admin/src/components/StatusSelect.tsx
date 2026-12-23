@@ -24,23 +24,7 @@ export default function StatusSelect({ taskId, currentStatus, helpers }: {
   const [isBlocking, setIsBlocking] = useState(false);
 
   if (isBlocking) {
-    return (
-      <form
-        action={async (formData) => { await blockTask(formData); setIsBlocking(false); }}
-        className="w-full md:w-72 p-3 border border-red-200 bg-white rounded space-y-2 text-sm"
-      >
-        <input type="hidden" name="taskId" value={taskId} />
-        <textarea name="reason" required maxLength={1000} rows={2} autoFocus placeholder="Что мешает?" aria-label="Что мешает" className="w-full p-1.5 border rounded" />
-        <select name="helperId" defaultValue="" aria-label="Кто может помочь" className="w-full p-1.5 border rounded">
-          <option value="">Кто может помочь? (необязательно)</option>
-          <PersonOptions people={helpers} />
-        </select>
-        <div className="flex gap-2">
-          <button type="submit" className="bg-red-600 text-white px-3 py-1.5 rounded hover:bg-red-700">Заблокировать</button>
-          <button type="button" onClick={() => setIsBlocking(false)} className="bg-gray-200 text-gray-700 px-3 py-1.5 rounded hover:bg-gray-300">Отмена</button>
-        </div>
-      </form>
-    );
+    return <BlockForm taskId={taskId} helpers={helpers} onClose={() => setIsBlocking(false)} />;
   }
 
   return (
@@ -59,6 +43,27 @@ export default function StatusSelect({ taskId, currentStatus, helpers }: {
       >
         {ORDER.map((status) => <option key={status} value={status}>{STATUS_LABELS[status]}</option>)}
       </select>
+    </form>
+  );
+}
+
+/** Что мешает и кто поможет. Без причины заблокировать задачу нельзя. */
+export function BlockForm({ taskId, helpers, onClose }: { taskId: string; helpers: PersonOption[]; onClose: () => void }) {
+  return (
+    <form
+      action={async (formData) => { await blockTask(formData); onClose(); }}
+      className="w-full md:w-72 max-w-full p-3 border border-red-200 bg-white rounded space-y-2 text-sm"
+    >
+      <input type="hidden" name="taskId" value={taskId} />
+      <textarea name="reason" required maxLength={1000} rows={2} autoFocus placeholder="Что мешает?" aria-label="Что мешает" className="w-full p-1.5 border rounded" />
+      <select name="helperId" defaultValue="" aria-label="Кто может помочь" className="w-full p-1.5 border rounded">
+        <option value="">Кто может помочь? (необязательно)</option>
+        <PersonOptions people={helpers} />
+      </select>
+      <div className="flex gap-2">
+        <button type="submit" className="bg-red-600 text-white px-3 py-1.5 rounded hover:bg-red-700">Заблокировать</button>
+        <button type="button" onClick={() => onClose()} className="bg-gray-200 text-gray-700 px-3 py-1.5 rounded hover:bg-gray-300">Отмена</button>
+      </div>
     </form>
   );
 }

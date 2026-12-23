@@ -2,6 +2,10 @@
 @import "tailwindcss";
 
 @layer base {
+  /* В Tailwind 4 рамка без указанного цвета чёрная, а страницы рассчитаны на светло-серую */
+  *, ::before, ::after {
+    border-color: var(--color-gray-200);
+  }
   body {
     @apply bg-gray-50 text-gray-900;
   }

@@ -44,6 +44,7 @@ function LoginContent() {
       )}
 
       <div className="flex justify-center min-h-[40px]" ref={containerRef} />
+      <p className="text-xs text-gray-400 mt-6">Открыли приложение внутри Telegram? Закройте это окно и откройте его заново из бота.</p>
     </div>
   );
 }

@@ -1,25 +1,19 @@
 import { cache } from "react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { jwtVerify } from "jose";
 import { actorInclude, isManager, prisma } from "@standup/shared";
+import { readSession } from "./session";
 
 // Права всегда читаются из базы: если их забрали, следующее же действие отклоняется.
 // Каждая страница и каждое серверное действие начинается с одной из функций require*.
 
+export const getSession = cache(async () => readSession((await cookies()).get("session")?.value));
+
 /** Текущий пользователь или null. В пределах одного запроса к базе обращается один раз. */
 export const getCurrentUser = cache(async () => {
-  const session = (await cookies()).get("session")?.value;
-  if (!session || !process.env.AUTH_SECRET) return null;
-  let userId: string | undefined;
-  try {
-    const { payload } = await jwtVerify(session, new TextEncoder().encode(process.env.AUTH_SECRET));
-    userId = payload.sub;
-  } catch {
-    return null;
-  }
-  if (!userId) return null;
-  const user = await prisma.user.findUnique({ where: { id: userId }, include: actorInclude });
+  const session = await getSession();
+  if (!session) return null;
+  const user = await prisma.user.findUnique({ where: { id: session.userId }, include: actorInclude });
   return user?.isActive ? user : null;
 });
 

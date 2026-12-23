@@ -1,7 +1,8 @@
 import type { User } from "@prisma/client";
 import { prisma } from "./client";
 import { formatDeadline } from "./dates";
-import { escapeHtml, sendTelegramMessage } from "./telegram";
+import { escapeHtml, sendTelegramMessage, type InlineButton } from "./telegram";
+import { webAppRow } from "./webApp";
 
 // Личные уведомления о задачах, общие для бота и сайта. Ни одна функция не бросает
 // ошибок доставки: возвращают, дошло ли сообщение.
@@ -14,7 +15,7 @@ const MAX_COMPLETED_IN_MESSAGE = 20;
 export const isReachable = (user: Pick<User, "telegramId" | "isActive" | "botBlockedAt">) =>
   user.isActive && user.telegramId !== null && user.botBlockedAt === null;
 
-async function send(user: User | null, html: string, keyboard?: { text: string; callback_data: string }[][]) {
+async function send(user: User | null, html: string, keyboard?: InlineButton[][]) {
   return user !== null && isReachable(user) && sendTelegramMessage(user.telegramId!, html, keyboard);
 }
 
@@ -26,7 +27,7 @@ export async function notifyTaskAssigned(taskId: string, actor: { id: string; na
     task.assignee,
     `📌 <b>Вам назначена новая задача</b>\n${escapeHtml(task.title)}\n\nОт: ${escapeHtml(actor.name)}\n` +
     `Проект: ${escapeHtml(task.project?.name ?? "Без проекта")}\nСрок: ${task.deadline ? formatDeadline(task.deadline) : "не указан"}`,
-    [[{ text: "✅ Принял", callback_data: `ack_task_${task.id}` }]],
+    [[{ text: "✅ Принял", callback_data: `ack_task_${task.id}` }], ...webAppRow("📱 Открыть задачу", `/tasks/${task.id}`)],
   );
 }
 
@@ -106,6 +107,7 @@ export async function notifyTaskComment(commentId: string): Promise<void> {
     await send(
       user,
       `💬 <b>${escapeHtml(comment.author?.name ?? "Коллега")}</b> к задаче «${escapeHtml(comment.task.title)}»:\n${escapeHtml(comment.text)}`,
+      webAppRow("📱 Открыть задачу", `/tasks/${comment.taskId}`),
     );
   }
 }

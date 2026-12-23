@@ -1,7 +1,7 @@
 import "./env";
 import { GrammyError } from "grammy";
 import { run, type RunnerHandle } from "@grammyjs/runner";
-import { getTelegramApiRoot, prisma } from "@standup/shared";
+import { getTelegramApiRoot, prisma, webAppUrl } from "@standup/shared";
 import { createBot } from "./bot";
 import { startScheduler } from "./scheduler";
 
@@ -19,6 +19,15 @@ async function main() {
   const bot = createBot(process.env.BOT_TOKEN!, { apiRoot: getTelegramApiRoot() });
   await bot.init();
   await bot.api.deleteWebhook();
+
+  // Кнопка слева от поля ввода открывает сайт прямо в Telegram
+  const url = webAppUrl();
+  if (url) {
+    await bot.api.setChatMenuButton({ menu_button: { type: "web_app", text: "Задачи", web_app: { url } } })
+      .catch((error) => console.warn("Не удалось настроить кнопку Mini App:", error));
+  } else {
+    console.warn("Mini App выключен: для него APP_URL должен начинаться с https://");
+  }
 
   const runner = run(bot);
   const stopScheduler = startScheduler(bot.api);
