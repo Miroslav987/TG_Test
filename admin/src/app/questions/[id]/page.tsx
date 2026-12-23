@@ -1,8 +1,12 @@
-import { prisma } from "@standup/shared";
+import { getSettings, prisma } from "@standup/shared";
+import { requireAdmin } from "../../../lib/auth";
+import { formatDateTime } from "../../../lib/format";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 
 export default async function QuestionHistoryPage({ params }: { params: Promise<{ id: string }> }) {
+  await requireAdmin();
+  const { timezone } = await getSettings();
   const { id } = await params;
 
   const question = await prisma.question.findUnique({
@@ -78,10 +82,7 @@ export default async function QuestionHistoryPage({ params }: { params: Promise<
             <tbody className="divide-y">
               {question.answers.map(answer => {
                 const dateVal = answer.createdAt || answer.checkIn?.createdAt || new Date();
-                const formattedDate = new Date(dateVal).toLocaleString("ru-RU", { 
-                  day: '2-digit', month: '2-digit', year: 'numeric',
-                  hour: '2-digit', minute: '2-digit'
-                });
+                const formattedDate = formatDateTime(dateVal, timezone);
                 
                 const userName = answer.user?.name || answer.checkIn?.user?.name || "Неизвестно";
                 
@@ -112,17 +113,11 @@ export default async function QuestionHistoryPage({ params }: { params: Promise<
           <tbody className="divide-y">
             {audienceStats.map(stat => {
               const deliveryDate = stat.lastDelivery 
-                ? new Date(stat.lastDelivery.createdAt).toLocaleString("ru-RU", { 
-                    day: '2-digit', month: '2-digit', year: 'numeric',
-                    hour: '2-digit', minute: '2-digit'
-                  })
+                ? formatDateTime(stat.lastDelivery.createdAt, timezone)
                 : "ещё не отправлялся";
                 
               const answerDate = stat.lastAnswer
-                ? new Date(stat.lastAnswer.createdAt).toLocaleString("ru-RU", { 
-                    day: '2-digit', month: '2-digit', year: 'numeric',
-                    hour: '2-digit', minute: '2-digit'
-                  })
+                ? formatDateTime(stat.lastAnswer.createdAt, timezone)
                 : null;
                 
               const answerText = stat.lastAnswer 

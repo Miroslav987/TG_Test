@@ -69,7 +69,7 @@ describe("бот", { skip }, () => {
       await chat.press(`edit_task_${task.id}`);
       assert.match(texts(await chat.send("привет")), /выбери вариант кнопкой/);
       await chat.click("Изменить статус");
-      await chat.click("DONE");
+      await chat.click("Выполнена");
       assert.equal((await prisma.task.findUniqueOrThrow({ where: { id: task.id } })).status, "DONE");
     });
 
@@ -99,7 +99,9 @@ describe("бот", { skip }, () => {
       chat.restart();
       await chat.click("Без проекта");
       chat.restart();
-      assert.match(texts(await chat.send("Починить user_id <b>")), /успешно назначена на Пётр\.$/);
+      assert.match(texts(await chat.send("Починить user_id <b>")), /Какой срок/);
+      chat.restart();
+      assert.match(texts(await chat.click("Без срока")), /успешно назначена на Пётр\.$/);
       assert.equal(await prisma.task.count({ where: { assigneeId: worker.id } }), 1);
       assert.equal(await prisma.botState.count({ where: { key: { startsWith: "conversation:" } } }), 0);
     });
@@ -112,7 +114,8 @@ describe("бот", { skip }, () => {
       await chat.send("/assign");
       await chat.click("Пётр");
       await chat.click("Без проекта");
-      assert.match(texts(await chat.send("Задача")), /Уведомление не доставлено/);
+      await chat.send("Задача");
+      assert.match(texts(await chat.click("Без срока")), /Уведомление не доставлено/);
     });
 
     it("ошибка в обработчике не уходит наружу, а пользователь получает ответ", async () => {
@@ -383,9 +386,9 @@ describe("бот", { skip }, () => {
       await prisma.project.create({ data: { name: "Сайт", users: { connect: { id: user.id } } } });
       const chat = chatOf(user);
       await chat.press("start_morning");
-      await chat.click("Сайт");
-      assert.match(texts(await chat.send("Сделать меню")), /Утренний план сохранен/);
-      assert.equal(await prisma.checkIn.count({ where: { type: "MORNING" } }), 1);
+      await chat.send("Сделать меню");
+      assert.match(texts(await chat.click("Готово")), /Утренний план сохранен/);
+      assert.equal(await prisma.checkIn.count({ where: { type: "MORNING", plannedTasks: { some: { project: { name: "Сайт" } } } } }), 1);
       assert.equal(await prisma.task.count({ where: { status: "IN_PROGRESS" } }), 1);
     });
 

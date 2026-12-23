@@ -1,9 +1,10 @@
-import { subDays } from "date-fns";
-import { formatInTimeZone } from "date-fns-tz";
-import { prisma, shiftDateStr, startOfDayInTz, toDateStr, fromDateStr, type User } from "@standup/shared";
-import { MAX_TITLE_LENGTH, truncate } from "../utils/text";
+import { createTask, getStreak, openBlocker, prisma, startOfDayInTz, updateTask, type User } from "@standup/shared";
+import { MAX_QUESTION_LENGTH, MAX_TITLE_LENGTH, truncate } from "../utils/text";
 
-export type DraftAction = "DONE" | "POSTPONE" | "CREATE_DONE" | "CREATE_OPEN";
+/** В большом отчёте десятки задач, стандартных пяти секунд на транзакцию может не хватить. */
+const SAVE_TIMEOUT_MS = 30_000;
+
+export type DraftAction = "DONE" | "POSTPONE" | "BLOCK" | "CREATE_DONE" | "CREATE_OPEN";
 
 export interface DraftTask {
   refId: number;
@@ -11,6 +12,8 @@ export interface DraftTask {
   action: DraftAction;
   title: string;
   projectId: string | null;
+  /** Что мешает: только для BLOCK. */
+  reason?: string;
 }
 
 export interface EveningAnalysis {
@@ -38,12 +41,10 @@ export function normalizeAnalysis(raw: any, openTasks: OpenTask[], projects: { i
   const tasks: EveningAnalysis["tasks"] = [];
   const unclear: EveningAnalysis["unclear"] = [];
 
-  const addExisting = (ids: unknown, action: DraftAction) => {
-    for (const id of asArray(ids)) {
-      const task = openTasks.find((open) => open.id === id);
-      if (task && !tasks.some((draft) => draft.originalId === id)) {
-        tasks.push({ originalId: task.id, action, title: task.title, projectId: task.projectId });
-      }
+  const addExisting = (id: unknown, action: DraftAction, extra: { reason?: string } = {}) => {
+    const task = openTasks.find((open) => open.id === id);
+    if (task && !tasks.some((draft) => draft.originalId === id)) {
+      tasks.push({ originalId: task.id, action, title: task.title, projectId: task.projectId, ...extra });
     }
   };
 
@@ -60,8 +61,12 @@ export function normalizeAnalysis(raw: any, openTasks: OpenTask[], projects: { i
     }
   };
 
-  addExisting(raw?.markDoneIds, "DONE");
-  addExisting(raw?.postponeIds, "POSTPONE");
+  for (const id of asArray(raw?.markDoneIds)) addExisting(id, "DONE");
+  for (const item of asArray(raw?.blocked)) {
+    const reason = typeof item?.reason === "string" ? truncate(item.reason.trim(), MAX_QUESTION_LENGTH) : "";
+    addExisting(item?.id, "BLOCK", { reason });
+  }
+  for (const id of asArray(raw?.postponeIds)) addExisting(id, "POSTPONE");
   addNew(raw?.createNewDone, "CREATE_DONE");
   addNew(raw?.createNewOpen, "CREATE_OPEN");
 
@@ -77,9 +82,16 @@ export function normalizeAnalysis(raw: any, openTasks: OpenTask[], projects: { i
   };
 }
 
+export interface SavedReport {
+  completedIds: string[];
+  /** Заблокированные задачи, для которых ещё не выбрали, кто поможет. */
+  needHelper: { taskId: string; title: string; reason: string }[];
+}
+
 /** Сохраняет отчёт целиком или не сохраняет ничего. */
-export async function saveEveningReport(userId: string, tasks: DraftTask[], summary: string): Promise<void> {
-  await prisma.$transaction(async (tx) => {
+export async function saveEveningReport(userId: string, tasks: DraftTask[], summary: string): Promise<SavedReport> {
+  return prisma.$transaction(async (tx) => {
+    const saved: SavedReport = { completedIds: [], needHelper: [] };
     // Проекты могли удалить, пока человек заполнял отчёт
     const projectIds = tasks.flatMap((task) => (task.projectId ? [task.projectId] : []));
     const existing = new Set(
@@ -94,23 +106,26 @@ export async function saveEveningReport(userId: string, tasks: DraftTask[], summ
       },
     });
 
+    // Удалённую за это время задачу updateTask и openBlocker пропускают и возвращают null
     for (const task of tasks) {
       if (task.action === "DONE" && task.originalId) {
-        // updateMany не падает, если задачу за это время удалили
-        await tx.task.updateMany({ where: { id: task.originalId }, data: { status: "DONE" } });
+        if (await updateTask(task.originalId, { status: "DONE" }, userId, tx)) saved.completedIds.push(task.originalId);
+      } else if (task.action === "BLOCK" && task.originalId) {
+        const reason = task.reason || "Причина не указана";
+        const blocker = await openBlocker(task.originalId, { reason, actorId: userId }, tx);
+        if (blocker && !blocker.helperId) saved.needHelper.push({ taskId: task.originalId, title: task.title, reason });
       } else if (task.action === "CREATE_DONE" || task.action === "CREATE_OPEN") {
-        await tx.task.create({
-          data: {
-            title: task.title,
-            projectId: task.projectId && existing.has(task.projectId) ? task.projectId : null,
-            assigneeId: userId,
-            createdById: userId,
-            status: task.action === "CREATE_DONE" ? "DONE" : "TODO",
-          },
-        });
+        await createTask({
+          title: task.title,
+          projectId: task.projectId && existing.has(task.projectId) ? task.projectId : null,
+          assigneeId: userId,
+          createdById: userId,
+          status: task.action === "CREATE_DONE" ? "DONE" : "TODO",
+        }, tx);
       }
     }
-  });
+    return saved;
+  }, { timeout: SAVE_TIMEOUT_MS });
 }
 
 /**
@@ -118,32 +133,12 @@ export async function saveEveningReport(userId: string, tasks: DraftTask[], summ
  * Возвращает новую серию или null, если сегодня отчёт уже был.
  */
 export async function updateStreak(user: User, now: Date): Promise<number | null> {
-  const { id: userId, timezone, workDays } = user;
   const todayCount = await prisma.checkIn.count({
-    where: { userId, type: "EVENING", createdAt: { gte: startOfDayInTz(now, timezone) } },
+    where: { userId: user.id, type: "EVENING", createdAt: { gte: startOfDayInTz(now, user.timezone) } },
   });
   if (todayCount !== 1) return null;
 
-  let streak = 1;
-  for (let daysAgo = 1; daysAgo <= 14; daysAgo++) {
-    const date = subDays(now, daysAgo);
-    if (!workDays.includes(Number(formatInTimeZone(date, timezone, "i")))) continue;
-
-    const dateStr = toDateStr(date, timezone);
-    const previous = await prisma.checkIn.findFirst({
-      where: {
-        userId,
-        type: "EVENING",
-        createdAt: { gte: fromDateStr(dateStr, timezone), lt: fromDateStr(shiftDateStr(dateStr, 1), timezone) },
-      },
-    });
-    if (previous) {
-      const { streakCount } = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
-      streak = streakCount + 1;
-    }
-    break;
-  }
-
-  await prisma.user.update({ where: { id: userId }, data: { streakCount: streak } });
+  const streak = await getStreak(user, now);
+  await prisma.user.update({ where: { id: user.id }, data: { streakCount: streak } });
   return streak;
 }

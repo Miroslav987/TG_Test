@@ -1,19 +1,44 @@
 import { InlineKeyboard, type Api } from "grammy";
-import { prisma, startOfDayInTz, toDateStr, type Absence, type Question, type User } from "@standup/shared";
+import {
+  actorInclude, blockerKeyboard, deadlineToStr, escapeHtml, getSettings, isManager, isPartiallyAbsent, isReachable,
+  nextWorkingDate, normalizeTime, prisma, startOfDayInTz, toDateStr,
+  type Absence, type Prisma, type Question, type Settings, type Task, type User,
+} from "@standup/shared";
 import { getMainMenuKeyboard } from "./menu";
+import { buildDigest, sendDigest } from "./services/digest";
 import { markBotBlocked } from "./services/notify";
 import { formatAbsence } from "./utils/absences";
+import { describeDate } from "./utils/deadline";
 import {
-  findCurrentAbsence, getDueSince, isEveningReminderTime, isMorningCheckInTime, isWorkingTime, questionAppliesTo,
+  findCurrentAbsence, getDueSince, isDigestTime, isEveningReminderTime, isMorningCheckInTime, isWorkingTime, questionAppliesTo,
 } from "./utils/schedule";
 import { isBlockedError } from "./utils/telegramErrors";
-import { MAX_MESSAGE_LENGTH, truncate } from "./utils/text";
+import { joinLines, MAX_MESSAGE_LENGTH, truncate } from "./utils/text";
 
 const TICK_MS = 60 * 1000;
 const REMINDER_INTERVAL_MS = 3 * 60 * 60 * 1000;
 const MAX_REMINDERS = 3;
 
-type ScheduledUser = User & { roles: { id: string }[]; absences: Absence[] };
+/** Насколько вперёд смотрим на сроки: с запасом на праздники и отпуск перед сроком. */
+const DEADLINE_LOOKAHEAD_MS = 30 * 24 * 60 * 60 * 1000;
+
+const userInclude = {
+  roles: true, absences: { where: { status: "ACTIVE" } }, ...actorInclude,
+} satisfies Prisma.UserInclude;
+const blockerInclude = {
+  helper: true, reportedBy: true, task: { include: { project: true } },
+} satisfies Prisma.BlockerInclude;
+
+type ScheduledUser = Prisma.UserGetPayload<{ include: typeof userInclude }>;
+type OpenBlocker = Prisma.BlockerGetPayload<{ include: typeof blockerInclude }>;
+
+/** Данные, общие для всех сотрудников в одном проходе. */
+interface TickData {
+  questions: Question[];
+  tasksWithDeadline: Task[];
+  blockers: OpenBlocker[];
+  settings: Settings;
+}
 
 /**
  * Отправляет с отметкой в базе. Отметка ставится до отправки, чтобы сбой между
@@ -76,7 +101,7 @@ async function sendMorningCheckIn(api: Api, user: ScheduledUser, now: Date) {
     },
     async () => {
       await api.sendMessage(chatId, "🌅 Доброе утро! Время планировать рабочий день.", {
-        reply_markup: getMainMenuKeyboard(user.isAdmin),
+        reply_markup: getMainMenuKeyboard(user),
       });
       await api.sendMessage(chatId, "👇 Нажми кнопку ниже, чтобы начать чек-ин:", {
         reply_markup: new InlineKeyboard().text("📝 Начать план", "start_morning"),
@@ -90,8 +115,7 @@ async function hasActivityToday(userId: string, startOfToday: Date): Promise<boo
     prisma.checkIn.count({ where: { userId, type: "EVENING", createdAt: { gte: startOfToday } } }),
     prisma.task.count({
       where: {
-        status: "DONE",
-        updatedAt: { gte: startOfToday },
+        completedAt: { gte: startOfToday },
         OR: [{ assigneeId: userId }, { assigneeId: null, createdById: userId }],
       },
     }),
@@ -136,7 +160,7 @@ function sendQuestion(api: Api, user: User, question: Question, title: string) {
 }
 
 async function sendDueQuestion(api: Api, user: ScheduledUser, question: Question, now: Date) {
-  const since = getDueSince(question, user.timezone, now);
+  const since = getDueSince(question, user.timezone, now, user.absences);
   if (!since) return;
 
   const target = { questionId: question.id, userId: user.id };
@@ -173,7 +197,94 @@ async function remindAboutQuestion(api: Api, user: ScheduledUser, question: Ques
   );
 }
 
-async function processUser(api: Api, user: ScheduledUser, questions: Question[], now: Date) {
+/**
+ * Напоминает о сроках: в последний рабочий день перед сроком и в сам день. Если в этот
+ * день человек не работал, второе напоминание придёт, когда вернётся. Все задачи
+ * собираем в одно сообщение.
+ */
+async function remindAboutDeadlines(api: Api, user: ScheduledUser, tasks: Task[], now: Date) {
+  const today = toDateStr(now, user.timezone);
+  const nextDate = nextWorkingDate(user, today);
+  const lines: string[] = [];
+  const soon: string[] = [];
+  const due: string[] = [];
+
+  for (const task of tasks) {
+    // Срок только что поставили, человек о нём и так знает
+    if (task.assigneeId !== user.id || (task.deadlineSetAt && toDateStr(task.deadlineSetAt, user.timezone) === today)) continue;
+    const deadline = deadlineToStr(task.deadline!);
+    if (deadline <= today) {
+      if (task.deadlineDayNotifiedAt) continue;
+      due.push(task.id);
+      lines.push(`${deadline === today ? "🔴 Сегодня" : `🔥 Срок прошёл ${describeDate(deadline)}`}: ${truncate(task.title, 200)}`);
+    } else if (!task.deadlineSoonNotifiedAt && nextDate && deadline <= nextDate) {
+      soon.push(task.id);
+      lines.push(`🟡 ${describeDate(deadline)}: ${truncate(task.title, 200)}`);
+    }
+  }
+  if (lines.length === 0) return;
+
+  const setMarks = (value: Date | null) => prisma.$transaction([
+    prisma.task.updateMany({ where: { id: { in: soon } }, data: { deadlineSoonNotifiedAt: value } }),
+    prisma.task.updateMany({ where: { id: { in: due } }, data: { deadlineDayNotifiedAt: value } }),
+  ]);
+  await deliver(
+    async () => {
+      await setMarks(now);
+      return () => setMarks(null);
+    },
+    () => api.sendMessage(Number(user.telegramId), joinLines(["⏰ Сроки задач", "", ...lines, "", "Закрыть или перенести: «📋 Мои задачи»"])),
+  );
+}
+
+/** Кому напоминать о блокере: тому, кто может помочь, а если он недоступен — автору. */
+const blockerRecipient = ({ helper, reportedBy }: OpenBlocker) => (helper && isReachable(helper) ? helper : reportedBy);
+
+/** Раз в рабочий день, начиная со следующего после того, как о блокере сообщили. */
+async function remindAboutBlocker(api: Api, user: ScheduledUser, blocker: OpenBlocker, now: Date) {
+  const { id, lastReminderAt, createdAt, task, reason, reportedBy } = blocker;
+  if (toDateStr(lastReminderAt ?? createdAt, user.timezone) >= toDateStr(now, user.timezone)) return;
+
+  const setMark = (value: Date | null) => prisma.blocker.updateMany({ where: { id }, data: { lastReminderAt: value } });
+  const isHelper = blocker.helperId === user.id;
+  const title = isHelper
+    ? `⛔ <b>${escapeHtml(reportedBy?.name ?? "Коллега")}</b> всё ещё ждёт твоей помощи`
+    : "⛔ Препятствие всё ещё мешает?";
+  await deliver(
+    async () => {
+      await setMark(now);
+      return () => setMark(lastReminderAt);
+    },
+    () => api.sendMessage(
+      Number(user.telegramId),
+      `${title}\n\nЗадача: ${escapeHtml(task.title)}\nПроект: ${escapeHtml(task.project?.name ?? "Без проекта")}\nЧто мешает: ${escapeHtml(reason)}`,
+      {
+        parse_mode: "HTML",
+        // Автору отвечать некому, ему достаточно отметить решение
+        reply_markup: { inline_keyboard: isHelper ? blockerKeyboard(id) : [[blockerKeyboard(id)[0][0]]] },
+      },
+    ),
+  );
+}
+
+async function sendDailyDigest(api: Api, user: ScheduledUser, now: Date) {
+  const { lastDigestAt } = user;
+  if (lastDigestAt && lastDigestAt >= startOfDayInTz(now, user.timezone)) return;
+
+  const setMark = (value: Date | null) => prisma.user.update({ where: { id: user.id }, data: { lastDigestAt: value } });
+  const digest = await buildDigest(user, user.timezone, now);
+  await deliver(
+    async () => {
+      await setMark(now);
+      return () => setMark(lastDigestAt);
+    },
+    async () => {
+      if (digest) await sendDigest(api, user.telegramId!, digest);
+    },
+  );
+}
+
+async function processUser(api: Api, user: ScheduledUser, { questions, tasksWithDeadline, blockers, settings }: TickData, now: Date) {
   if (user.pausedUntil && user.pausedUntil > now) return;
 
   const absence = findCurrentAbsence(user.absences, user.timezone, now);
@@ -184,7 +295,11 @@ async function processUser(api: Api, user: ScheduledUser, questions: Question[],
     return;
   }
 
-  if (process.env.ENABLE_MORNING_CHECKIN === "true" && isMorningCheckInTime(user, now)) {
+  // Отошёл на несколько часов: всё, что не отправили сейчас, придёт после возвращения
+  if (isPartiallyAbsent(user.absences, user.timezone, now)) return;
+
+  const planEnabled = user.morningCheckIn || process.env.ENABLE_MORNING_CHECKIN === "true";
+  if (planEnabled && isMorningCheckInTime(user, now)) {
     await attempt("утренний чек-ин", user, () => sendMorningCheckIn(api, user, now));
   }
   if (isEveningReminderTime(user, now)) {
@@ -192,6 +307,18 @@ async function processUser(api: Api, user: ScheduledUser, questions: Question[],
   }
 
   const canRemind = isWorkingTime(user, now);
+  if (canRemind) {
+    await attempt("сроки задач", user, () => remindAboutDeadlines(api, user, tasksWithDeadline, now));
+    for (const blocker of blockers) {
+      if (blockerRecipient(blocker)?.id !== user.id) continue;
+      await attempt(`блокер ${blocker.id}`, user, () => remindAboutBlocker(api, user, blocker, now));
+    }
+  }
+  const digestTime = settings.digestEnabled && normalizeTime(settings.digestTime);
+  if (digestTime && isManager(user) && isDigestTime(user, digestTime, now)) {
+    await attempt("сводка дня", user, () => sendDailyDigest(api, user, now));
+  }
+
   for (const question of questions) {
     if (!questionAppliesTo(question, user)) continue;
     await attempt(`опрос ${question.id}`, user, () => sendDueQuestion(api, user, question, now));
@@ -203,17 +330,29 @@ async function processUser(api: Api, user: ScheduledUser, questions: Question[],
 
 /** Один проход планировщика по всем сотрудникам. */
 export async function runSchedulerTick(api: Api, now = new Date()): Promise<void> {
-  const [users, questions] = await Promise.all([
+  const [users, questions, tasksWithDeadline, blockers, settings] = await Promise.all([
     prisma.user.findMany({
       where: { isActive: true, telegramId: { not: null }, botBlockedAt: null },
-      include: { roles: true, absences: { where: { status: "ACTIVE" } } },
+      include: userInclude,
     }),
     prisma.question.findMany({ where: { scheduleType: { in: ["EXACT_TIME", "RECURRING"] } } }),
+    prisma.task.findMany({
+      where: {
+        status: { not: "DONE" },
+        assigneeId: { not: null },
+        deadline: { lt: new Date(now.getTime() + DEADLINE_LOOKAHEAD_MS) },
+        OR: [{ deadlineSoonNotifiedAt: null }, { deadlineDayNotifiedAt: null }],
+      },
+      orderBy: { deadline: "asc" },
+    }),
+    prisma.blocker.findMany({ where: { resolvedAt: null }, include: blockerInclude }),
+    getSettings(),
   ]);
+  const data = { questions, tasksWithDeadline, blockers, settings };
 
   for (const user of users) {
     try {
-      await processUser(api, user, questions, now);
+      await processUser(api, user, data, now);
     } catch (error) {
       if (isBlockedError(error)) {
         console.warn(`Планировщик: ${user.id} заблокировал бота, больше не пишем`);

@@ -3,6 +3,7 @@ import { useState } from "react";
 import Link from "next/link"; // <-- ДОБАВЛЕНО
 import QuestionForm from "./QuestionForm";
 import { deleteQuestion } from "../actions/questions";
+import { formatDateTime } from "../lib/format";
 
 const getTargetLabel = (q: any) => {
   if (q.targetRole) return <span className="bg-purple-100 text-purple-800 px-2 py-1 rounded text-xs">Роль: {q.targetRole.name}</span>;
@@ -10,13 +11,13 @@ const getTargetLabel = (q: any) => {
   return <span className="bg-green-100 text-green-800 px-2 py-1 rounded text-xs">Общий</span>;
 };
 
-export default function QuestionItem({ q, roles, users, }: any) {
+export default function QuestionItem({ q, roles, users, timezone }: any) {
   const [isEditing, setIsEditing] = useState(false);
 
   if (isEditing) {
     return (
       <div className="mb-3">
-        <QuestionForm question={q} roles={roles} users={users} onCancel={() => setIsEditing(false)} />
+        <QuestionForm question={q} roles={roles} users={users} timezone={timezone} onCancel={() => setIsEditing(false)} />
       </div>
     );
   }
@@ -31,7 +32,7 @@ export default function QuestionItem({ q, roles, users, }: any) {
             {(q.type === "SELECT" || q.type === "MULTI_SELECT") && <span className="text-xs">({q.options.join(", ")})</span>}
             <span>|</span>
             
-            {q.scheduleType === "EXACT_TIME" && <span>📅 Разово: {new Date(q.exactTime).toLocaleString('ru-RU')}</span>}
+            {q.scheduleType === "EXACT_TIME" && <span>📅 Разово: {formatDateTime(q.exactTime, timezone)}</span>}
             {q.scheduleType === "RECURRING" && <span>🔄 Циклично: {q.recurrenceInterval === "DAILY" ? "Ежедневно" : `Еженедельно (день ${q.recurrenceDay})`} в {q.recurrenceTime}</span>}
             
             <span>|</span>
@@ -56,7 +57,7 @@ export default function QuestionItem({ q, roles, users, }: any) {
         {/* ЛОГИКА СКРЫТИЯ КНОПКИ РЕДАКТИРОВАНИЯ */}
         {(q.scheduleType === "EXACT_TIME" && q.deliveries?.length > 0) ? (
           <span className="text-gray-500 italic">
-            ✅ Отправлен {new Date(q.deliveries[0].createdAt).toLocaleString("ru-RU", { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+            ✅ Отправлен {formatDateTime(q.deliveries[0].createdAt, timezone)}
           </span>
         ) : (
           <button onClick={() => setIsEditing(true)} className="text-blue-600 hover:underline">

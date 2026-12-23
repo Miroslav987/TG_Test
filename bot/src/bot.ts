@@ -3,6 +3,7 @@ import { autoRetry } from "@grammyjs/auto-retry";
 import { conversations, createConversation, type ConversationBuilder, type ConversationData, type VersionedState } from "@grammyjs/conversations";
 import { sequentialize } from "@grammyjs/runner";
 import type { DialogContext, MyContext, SessionData } from "./context";
+import { answerBlockerConversation } from "./conversations/answerBlocker";
 import { absenceConversation } from "./conversations/absence";
 import { assignTaskConversation } from "./conversations/assignTask";
 import { customQuestionConversation } from "./conversations/customQuestion";
@@ -30,6 +31,7 @@ import { isBlockedError } from "./utils/telegramErrors";
 
 const DIALOGS: Record<string, ConversationBuilder<MyContext, DialogContext>> = {
   absence: absenceConversation,
+  answerBlocker: answerBlockerConversation,
   assignTask: assignTaskConversation,
   customQuestion: customQuestionConversation,
   editTask: editTaskConversation,
@@ -48,7 +50,7 @@ const DIALOGS: Record<string, ConversationBuilder<MyContext, DialogContext>> = {
 const DIALOG_TIMEOUT_MS = 6 * 60 * 60 * 1000;
 
 /** Кнопки, которые открывают новый диалог и поэтому прерывают текущий. */
-const DIALOG_BUTTONS = /^(start_morning|start_evening|nothing_done|ans_custom_|edit_task_|abs_|intent_)/;
+const DIALOG_BUTTONS = /^(start_morning|start_evening|nothing_done|ans_custom_|edit_task_|task_date_|task_proj_|blk_ans_|abs_|intent_)/;
 
 export async function handleBotError({ error, ctx }: BotError<MyContext>): Promise<void> {
   if (isBlockedError(error)) {

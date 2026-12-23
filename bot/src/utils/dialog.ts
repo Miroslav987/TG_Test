@@ -1,6 +1,9 @@
 import { InlineKeyboard } from "grammy";
+import { shiftDateStr } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
+import { describeDate, parseDeadline } from "./deadline";
 import { MAX_MESSAGE_LENGTH, truncate } from "./text";
+import { transcribeVoice } from "./voice";
 
 // Общие шаги диалогов. Правила, которые они гарантируют:
 //  - бот никогда не молчит: на неподходящее действие отвечает подсказкой;
@@ -13,7 +16,7 @@ const PAGE_SIZE = 8;
 const MAX_LABEL_LENGTH = 60;
 
 const EXPECT_BUTTON = "Сначала выбери вариант кнопкой выше 👆 или отправь /menu, чтобы отменить.";
-const EXPECT_TEXT = "Жду ответ текстом. Чтобы отменить, отправь /menu.";
+const EXPECT_TEXT = "Жду ответ текстом или голосовым. Чтобы отменить, отправь /menu.";
 const STALE_BUTTON = "Эта кнопка сейчас неактивна.";
 
 const isButtonOf = (ctx: DialogContext, messageId: number) =>
@@ -67,11 +70,40 @@ export async function confirm(
   return agreed;
 }
 
-/** Ждёт непустой текст не длиннее лимита. */
+const hasTextOrVoice = (ctx: DialogContext) => hasText(ctx) || Boolean(ctx.message?.voice);
+
+/**
+ * Текст сообщения или расшифровка голосового. Расшифровку показывает человеку.
+ * Возвращает null, если разобрать голосовое не вышло: об этом уже сказано.
+ */
+export async function readTextOrVoice(
+  conversation: MyConversation,
+  ctx: DialogContext,
+  response: DialogContext,
+): Promise<string | null> {
+  if (!response.message?.voice) return response.message?.text?.trim() ?? "";
+
+  const waitMessage = await ctx.reply("⏳ Расшифровываю аудио...");
+  let transcript: string | null = null;
+  try {
+    const file = await response.getFile();
+    transcript = await conversation.external(() => transcribeVoice(file.file_path));
+  } catch (error) {
+    await conversation.error("Ошибка расшифровки голосового:", error);
+  }
+  await deleteMessage(ctx, waitMessage.message_id);
+  await ctx.reply(transcript === null
+    ? "Не смог расшифровать аудио. Попробуй ещё раз или напиши текстом."
+    : `🎤 Понял: «${truncate(transcript, 3900)}»`);
+  return transcript;
+}
+
+/** Ждёт непустой текст или голосовое не длиннее лимита. */
 export async function waitForText(conversation: MyConversation, ctx: DialogContext, maxLength: number): Promise<string> {
   while (true) {
-    const response = await conversation.waitUntil(hasText, { otherwise: explainWith(EXPECT_TEXT) });
-    const text = response.message!.text!.trim();
+    const response = await conversation.waitUntil(hasTextOrVoice, { otherwise: explainWith(EXPECT_TEXT) });
+    const text = await readTextOrVoice(conversation, ctx, response);
+    if (!text) continue;
     if (text.length <= maxLength) return text;
     await ctx.reply(`Слишком длинно: ${text.length} символов, а можно до ${maxLength}. Напиши короче:`);
   }
@@ -156,13 +188,23 @@ export async function pickOne(
   }
 }
 
-/** Выбор нескольких вариантов с галочками. Возвращает null, если выбор отменён. */
+/**
+ * Выбор нескольких вариантов с галочками. Возвращает null, если выбор отменён.
+ * С `onText` человек может дописать свой вариант текстом или голосом: он попадает
+ * в список уже отмеченным. Если `onText` вернул null, список не меняется.
+ */
 export async function pickMany(
   conversation: MyConversation,
   ctx: DialogContext,
-  options: { prompt: string; items: PickItem[]; doneLabel: string },
+  options: {
+    prompt: string;
+    items: PickItem[];
+    doneLabel: string;
+    onText?: (text: string) => Promise<PickItem | null>;
+  },
 ): Promise<PickItem[] | null> {
-  const { prompt, items, doneLabel } = options;
+  const { prompt, doneLabel, onText } = options;
+  const items = [...options.items];
   const selected = new Set<PickItem>();
   let page = 0;
 
@@ -171,10 +213,29 @@ export async function pickMany(
       .text(doneLabel, "submit").row()
       .text("❌ Отмена", CANCEL);
 
-  const message = await ctx.reply(prompt, { reply_markup: buildKeyboard() });
+  let message = await ctx.reply(prompt, { reply_markup: buildKeyboard() });
 
   while (true) {
-    const [kind, index] = (await waitForButton(conversation, message.message_id)).split("_");
+    const response = await conversation.waitUntil(
+      (c) => isButtonOf(c, message.message_id) || (onText !== undefined && hasTextOrVoice(c)),
+      { otherwise: explainWith(EXPECT_BUTTON) },
+    );
+
+    if (response.message) {
+      await deleteMessage(ctx, message.message_id);
+      const text = await readTextOrVoice(conversation, ctx, response);
+      const added = text ? await onText!(text) : null;
+      if (added) {
+        items.push(added);
+        selected.add(added);
+        page = Math.floor((items.length - 1) / PAGE_SIZE);
+      }
+      message = await ctx.reply(prompt, { reply_markup: buildKeyboard() });
+      continue;
+    }
+
+    await response.answerCallbackQuery().catch(() => {});
+    const [kind, index] = response.callbackQuery!.data!.split("_");
 
     if (kind === "submit") {
       await deleteMessage(ctx, message.message_id);
@@ -213,4 +274,73 @@ export async function pickProject(
   });
   if (!picked) return null;
   return picked === NO_PROJECT ? { id: null, name: "личная" } : { id: picked.id, name: picked.label };
+}
+
+/**
+ * Спрашивает срок кнопкой или текстом. Возвращает дату `yyyy-MM-dd`, null — без срока,
+ * undefined — человек отменил действие.
+ */
+export async function askDeadline(
+  conversation: MyConversation,
+  ctx: DialogContext,
+  prompt: string,
+  today: string,
+): Promise<string | null | undefined> {
+  // В данных кнопок с числом лежит сдвиг в днях от сегодняшней даты
+  const buildKeyboard = () => new InlineKeyboard()
+    .text("Сегодня", "days_0").text("Завтра", "days_1").text("Через неделю", "days_7").row()
+    .text("Без срока", "none").text("❌ Отмена", CANCEL);
+
+  while (true) {
+    const message = await ctx.reply(`${prompt}\nВыбери кнопкой или напиши, например «до пятницы» или «25.12».`, {
+      reply_markup: buildKeyboard(),
+    });
+    const response = await conversation.waitUntil(
+      (c) => isButtonOf(c, message.message_id) || hasTextOrVoice(c),
+      { otherwise: explainWith(EXPECT_BUTTON) },
+    );
+    await deleteMessage(ctx, message.message_id);
+
+    if (response.callbackQuery) {
+      await response.answerCallbackQuery().catch(() => {});
+      const data = response.callbackQuery.data!;
+      if (data === "none") return null;
+      if (data === CANCEL) {
+        await ctx.reply("❌ Отменено.");
+        return undefined;
+      }
+      return shiftDateStr(today, Number(data.split("_")[1]));
+    }
+
+    const text = await readTextOrVoice(conversation, ctx, response);
+    if (!text) continue;
+    const parsed = await conversation.external(async () => {
+      try {
+        return await parseDeadline(text, today);
+      } catch (error) {
+        console.warn("Не удалось разобрать срок:", error);
+        return { ok: false, reason: "UNCLEAR" } as const;
+      }
+    });
+    if (parsed.ok) {
+      await ctx.reply(`📅 Срок: ${describeDate(parsed.date)}`);
+      return parsed.date;
+    }
+    await ctx.reply(parsed.reason === "PAST" ? "Эта дата уже прошла." : "Не разобрал дату.");
+  }
+}
+
+/** Выбор коллеги с пометкой, если он сегодня отсутствует. */
+export async function pickColleague(
+  conversation: MyConversation,
+  ctx: DialogContext,
+  options: { prompt: string; people: { id: string; name: string; awayUntil: string | null }[]; extra?: PickItem[] },
+): Promise<PickItem | null> {
+  const picked = await pickOne(conversation, ctx, {
+    prompt: options.prompt,
+    items: options.people.map(({ id, name, awayUntil }) => ({ id, label: awayUntil ? `${name} (🏖 до ${awayUntil})` : name })),
+    extra: options.extra,
+  });
+  const person = options.people.find(({ id }) => id === picked?.id);
+  return person ? { id: person.id, label: person.name } : picked;
 }

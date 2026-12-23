@@ -33,8 +33,16 @@ export async function pauseConversation(conversation: MyConversation, ctx: Dialo
   }
 
   await deleteMessage(ctx, prompt.message_id);
-  const pausedUntil = addDays(new Date(await conversation.now()), days);
-  await conversation.external(() => prisma.user.update({ where: { id: user.id }, data: { pausedUntil } }));
+  const now = new Date(await conversation.now());
+  const pausedUntil = addDays(now, days);
+  await conversation.external(async () => {
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: user.id }, data: { pausedUntil } }),
+      // Новая пауза заменяет ещё не закончившуюся
+      prisma.pause.updateMany({ where: { userId: user.id, endsAt: { gt: now } }, data: { endsAt: now } }),
+      prisma.pause.create({ data: { userId: user.id, startedAt: now, endsAt: pausedUntil } }),
+    ]);
+  });
 
   const date = formatInTimeZone(pausedUntil, user.timezone, "dd.MM.yyyy");
   await ctx.reply(`🏖 Ок, до ${date} не буду тебя беспокоить. Вернёшься раньше — напиши /unpause.`);

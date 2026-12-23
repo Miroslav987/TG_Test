@@ -1,18 +1,43 @@
 import { Composer } from "grammy";
-import { Prisma, prisma } from "@standup/shared";
+import { actorInclude, isManager, Prisma, prisma } from "@standup/shared";
 import type { MyContext } from "../context";
 import { getMainMenuKeyboard } from "../menu";
 import { markBotUnblocked } from "../services/notify";
+import { MAX_PROJECT_NAME_LENGTH, truncate } from "../utils/text";
 
 export const generalHandlers = new Composer<MyContext>();
+
+/**
+ * Первый запуск: человек с Telegram ID из ADMIN_TELEGRAM_ID становится админом.
+ * Работает, только пока в системе нет ни одного админа, который может войти.
+ */
+async function claimFirstAdmin(telegramId: number, firstName: string) {
+  if (process.env.ADMIN_TELEGRAM_ID?.trim() !== String(telegramId)) return null;
+  const admins = await prisma.user.count({ where: { isAdmin: true, isActive: true, telegramId: { not: null } } });
+  if (admins > 0) return null;
+  return prisma.user.upsert({
+    where: { telegramId },
+    create: { telegramId, name: truncate(firstName.trim() || "Администратор", MAX_PROJECT_NAME_LENGTH), isAdmin: true },
+    update: { isAdmin: true, isActive: true, botBlockedAt: null },
+    include: actorInclude,
+  });
+}
 
 // Единственная команда без проверки доступа, поэтому ctx.user здесь не заполнен
 generalHandlers.command("start", async (ctx) => {
   if (!ctx.from) return;
   const telegramId = ctx.from.id;
   const token = ctx.match.trim();
-  const linked = await prisma.user.findUnique({ where: { telegramId } });
-  const invited = token ? await prisma.user.findUnique({ where: { inviteToken: token } }) : null;
+
+  const firstAdmin = await claimFirstAdmin(telegramId, ctx.from.first_name);
+  if (firstAdmin) {
+    return ctx.reply(`Привет, ${firstAdmin.name}! Ты первый администратор. Войди на сайт через Telegram и добавь сотрудников.`, {
+      reply_markup: getMainMenuKeyboard(firstAdmin),
+    });
+  }
+
+  const linked = await prisma.user.findUnique({ where: { telegramId }, include: actorInclude });
+  const invited = token ? await prisma.user.findUnique({ where: { inviteToken: token }, include: actorInclude }) : null;
 
   if (linked) {
     if (!linked.isActive) return ctx.reply("Твой доступ к боту отключён. Обратись к администратору.");
@@ -20,7 +45,7 @@ generalHandlers.command("start", async (ctx) => {
     const greeting = invited && invited.id !== linked.id
       ? `Этот Telegram уже привязан к сотруднику «${linked.name}», поэтому чужое приглашение не принято. Если это ошибка, обратись к администратору.`
       : "С возвращением! Вот меню 👇";
-    return ctx.reply(greeting, { reply_markup: getMainMenuKeyboard(linked.isAdmin) });
+    return ctx.reply(greeting, { reply_markup: getMainMenuKeyboard(linked) });
   }
 
   if (!token) return ctx.reply("Привет! Для использования бота нужна ссылка-приглашение.");
@@ -40,22 +65,53 @@ generalHandlers.command("start", async (ctx) => {
     throw error;
   }
   await ctx.reply(`Отлично, ${invited.name}! Твой Telegram привязан. Я буду писать тебе по расписанию.`, {
-    reply_markup: getMainMenuKeyboard(invited.isAdmin),
+    reply_markup: getMainMenuKeyboard(invited),
   });
 });
 
 generalHandlers.command("menu", (ctx) =>
-  ctx.reply("Вот меню 👇", { reply_markup: getMainMenuKeyboard(ctx.user.isAdmin) }));
+  ctx.reply("Вот меню 👇", { reply_markup: getMainMenuKeyboard(ctx.user) }));
 
-generalHandlers.hears("❓ Помощь", async (ctx) => {
-  let text = "🤖 <b>Что я умею:</b>\n\n➕ <b>Новая задача</b> — быстро добавить таск в проект\n📂 <b>Новый проект</b> — создать проект\n📋 <b>Мои задачи</b> — посмотреть открытые таски\n📁 /myprojects — список твоих проектов\n🏖 /absence — сообщить об отсутствии\n🙋 <b>Мои отсутствия</b> — посмотреть и изменить отсутствия\n📝 <b>Итоги дня</b> — рассказать, что сделано за день, голосом или текстом (можно в любое время, не дожидаясь вечера)\n\nА ещё я буду присылать опросы по расписанию!";
-  if (ctx.user.isAdmin) {
-    text += "\n\n👑 <b>Админу:</b>\n🆕 <b>Новый вопрос</b> — создать опрос\n📊 <b>Отчёты</b> — сгенерировать отчёт\n📤 <b>Назначить задачу</b> — поручить таск коллеге.";
+export async function showHelp(ctx: MyContext) {
+  const lines = [
+    "🤖 <b>Что я умею:</b>",
+    "",
+    "💬 Просто напиши или надиктуй: «сделать макет до пятницы», «завтра выходной», «покажи мои задачи».",
+    "",
+    "➕ <b>Новая задача</b> — добавить задачу, можно сразу со сроком",
+    "📋 <b>Мои задачи</b> — закрыть, изменить, отметить, что мешает",
+    "📂 <b>Новый проект</b> — создать проект",
+    "📁 /myprojects — список твоих проектов",
+    "🌅 /plan — составить план на день",
+    "📝 <b>Итоги дня</b> — рассказать, что сделано, голосом или текстом, в любое время",
+    "🏖 /absence — сообщить об отсутствии",
+    "🙋 <b>Мои отсутствия</b> — посмотреть и изменить отсутствия",
+    "⏸ /pause и /unpause — поставить сообщения на паузу и снять её",
+    "",
+    "Ещё я напоминаю о сроках и присылаю опросы по расписанию.",
+  ];
+  if (isManager(ctx.user)) {
+    lines.push(
+      "",
+      ctx.user.isAdmin ? "👑 <b>Админу:</b>" : "👔 <b>Руководителю проекта:</b>",
+      "📤 <b>Назначить задачу</b> — поручить задачу коллеге",
+      "🗞 <b>Сводка дня</b> — кто сдал отчёт, что заблокировано и просрочено",
+    );
   }
-  await ctx.reply(text, { parse_mode: "HTML", reply_markup: getMainMenuKeyboard(ctx.user.isAdmin) });
-});
+  if (ctx.user.isAdmin) {
+    lines.push("🆕 <b>Новый вопрос</b> — создать опрос", "📊 <b>Отчёты</b> — сгенерировать отчёт по сотруднику");
+  }
+  await ctx.reply(lines.join("\n"), { parse_mode: "HTML", reply_markup: getMainMenuKeyboard(ctx.user) });
+}
+
+generalHandlers.hears("❓ Помощь", showHelp);
+generalHandlers.command("help", showHelp);
 
 generalHandlers.command("unpause", async (ctx) => {
-  await prisma.user.update({ where: { id: ctx.user.id }, data: { pausedUntil: null } });
-  await ctx.reply("✅ Пауза снята, снова на связи.", { reply_markup: getMainMenuKeyboard(ctx.user.isAdmin) });
+  const now = new Date();
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: ctx.user.id }, data: { pausedUntil: null } }),
+    prisma.pause.updateMany({ where: { userId: ctx.user.id, endsAt: { gt: now } }, data: { endsAt: now } }),
+  ]);
+  await ctx.reply("✅ Пауза снята, снова на связи.", { reply_markup: getMainMenuKeyboard(ctx.user) });
 });

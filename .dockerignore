@@ -1,0 +1,7 @@
+# Не попадает в образ при сборке из локальной папки
+.git
+.env*
+backups
+**/node_modules
+**/.next
+**/*.tsbuildinfo

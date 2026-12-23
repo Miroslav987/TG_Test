@@ -1,62 +1,83 @@
-import { prisma } from "@standup/shared";
+import Link from "next/link";
+import { ownTasksWhere, prisma, safeTimezone, toDateStr, type Prisma } from "@standup/shared";
+import { listPeople, type PersonOption } from "../lib/people";
+import DeadlineBadge from "./DeadlineBadge";
+import StatusSelect from "./StatusSelect";
 
-const STATUS_COLORS: Record<string, string> = {
-  TODO: "bg-gray-100 text-gray-700",
-  IN_PROGRESS: "bg-blue-100 text-blue-700",
-  DONE: "bg-green-100 text-green-700",
-  BLOCKED: "bg-red-100 text-red-700",
-};
+/** Сколько последних выполненных задач показывать под открытыми. */
+const MAX_DONE = 50;
 
-export default async function TaskListView({ userId }: { userId: string }) {
-  const tasks = await prisma.task.findMany({
-    where: { assigneeId: userId },
-    include: { project: true },
-    orderBy: { createdAt: 'desc' }
-  });
+const NO_PROJECT = "Без проекта";
 
-  if (tasks.length === 0) {
+type ListedTask = Prisma.TaskGetPayload<{ include: { project: true; blockers: true } }>;
+
+/** Задачи сотрудника: открытые по проектам, ниже — недавно выполненные. */
+export default async function TaskListView({ user }: { user: { id: string; timezone: string } }) {
+  const include = { project: true, blockers: { where: { resolvedAt: null } } };
+  const [open, done, people] = await Promise.all([
+    prisma.task.findMany({
+      where: { status: { not: "DONE" }, ...ownTasksWhere(user.id) },
+      include,
+      orderBy: [{ deadline: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
+    }),
+    prisma.task.findMany({
+      where: { status: "DONE", ...ownTasksWhere(user.id) },
+      include,
+      orderBy: { completedAt: { sort: "desc", nulls: "last" } },
+      take: MAX_DONE,
+    }),
+    listPeople({ id: { not: user.id } }),
+  ]);
+  const today = toDateStr(new Date(), safeTimezone(user.timezone));
+
+  if (open.length + done.length === 0) {
     return <p className="text-gray-500 bg-white p-6 rounded-lg border">Задач пока нет.</p>;
   }
 
-  const grouped = tasks.reduce((acc, task) => {
-    const pName = task.project?.name ?? "Без проекта";
-    if (!acc[pName]) acc[pName] = [];
-    acc[pName].push(task);
-    return acc;
-  }, {} as Record<string, typeof tasks>);
-
-  const pNames = Object.keys(grouped).sort((a, b) => {
-    if (a === "Без проекта") return 1;
-    if (b === "Без проекта") return -1;
-    return a.localeCompare(b);
-  });
+  const grouped = new Map<string, ListedTask[]>();
+  for (const task of open) {
+    const name = task.project?.name ?? NO_PROJECT;
+    grouped.set(name, [...(grouped.get(name) ?? []), task]);
+  }
+  const names = [...grouped.keys()].sort((a, b) =>
+    Number(a === NO_PROJECT) - Number(b === NO_PROJECT) || a.localeCompare(b));
 
   return (
     <div className="space-y-6">
-      {pNames.map(pName => (
-        <div key={pName} className="bg-white border rounded-lg shadow-sm overflow-hidden">
+      {open.length === 0 && <p className="text-gray-500 bg-white p-6 rounded-lg border">Открытых задач нет 🎉</p>}
+      {names.map((name) => (
+        <div key={name} className="bg-white border rounded-lg shadow-sm overflow-hidden">
           <div className="bg-gray-50 border-b px-4 py-3">
-            <h3 className="font-bold text-gray-800">{pName === "Без проекта" ? "📋 Без проекта" : `📂 ${pName}`}</h3>
+            <h3 className="font-bold text-gray-800">{name === NO_PROJECT ? "📋" : "📂"} {name}</h3>
           </div>
           <div className="p-4 space-y-3">
-            {grouped[pName].map((task: any) => {
-              const deadlineText = task.deadline ? new Date(task.deadline).toLocaleDateString('ru-RU') : null;
-              
-              return (
-                <div key={task.id} className="text-sm p-3 border rounded flex flex-col md:flex-row justify-between items-start md:items-center bg-gray-50 gap-4">
-                  <div>
-                    <div className="font-medium text-gray-900">{task.title}</div>
-                    {deadlineText && <div className="text-xs text-red-500 mt-1">⏳ Дедлайн: {deadlineText}</div>}
-                  </div>
-                  <span className={`text-xs px-2 py-1 rounded font-medium whitespace-nowrap ${STATUS_COLORS[task.status]}`}>
-                    {task.status}
-                  </span>
-                </div>
-              );
-            })}
+            {grouped.get(name)!.map((task) => <TaskRow key={task.id} task={task} today={today} people={people} />)}
           </div>
         </div>
       ))}
+      {done.length > 0 && (
+        <details className="bg-white border rounded-lg shadow-sm overflow-hidden">
+          <summary className="bg-gray-50 px-4 py-3 cursor-pointer font-bold text-gray-700">
+            ✅ Недавно выполненные ({done.length})
+          </summary>
+          <div className="p-4 space-y-3">
+            {done.map((task) => <TaskRow key={task.id} task={task} today={today} people={people} />)}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function TaskRow({ task, today, people }: { task: ListedTask; today: string; people: PersonOption[] }) {
+  return (
+    <div className="text-sm p-3 border rounded flex flex-col md:flex-row justify-between items-start md:items-center bg-gray-50 gap-4">
+      <div>
+        <Link href={`/tasks/${task.id}`} className="font-medium text-gray-900 hover:text-blue-600">{task.title}</Link>
+        <div className="mt-1"><DeadlineBadge task={task} today={today} /></div>
+        {task.blockers[0] && <div className="text-xs text-red-700 mt-1">⛔ {task.blockers[0].reason}</div>}
+      </div>
+      <StatusSelect taskId={task.id} currentStatus={task.status} helpers={people} />
     </div>
   );
 }

@@ -1,12 +1,14 @@
-import { prisma } from "@standup/shared";
+import { createTask, deadlineFromStr, prisma, toDateStr } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
-import { confirm, pickProject, waitForText } from "../utils/dialog";
+import { buildCreatedCard } from "../services/taskCards";
+import { extractDeadline } from "../utils/deadline";
+import { pickProject, waitForText } from "../utils/dialog";
 import { MAX_TITLE_LENGTH } from "../utils/text";
 
 export async function newTaskConversation(
   conversation: MyConversation,
   ctx: DialogContext,
-  prefill?: { title?: string; projectId?: string },
+  prefill?: { title?: string; deadline?: string | null },
 ) {
   const user = await conversation.external((outer) => outer.user);
   const projects = await conversation.external(() =>
@@ -16,29 +18,31 @@ export async function newTaskConversation(
       orderBy: { name: "asc" },
     }));
 
-  let project: { id: string | null; name: string } | null | undefined =
-    projects.find(({ id }) => id === prefill?.projectId);
-  if (!project && projects.length === 0) {
+  let projectId: string | null = null;
+  if (projects.length === 0) {
     await ctx.reply("У тебя пока нет активных проектов. Создаю личную задачу.");
-    project = { id: null, name: "личная" };
+  } else {
+    const project = await pickProject(conversation, ctx, "Для какого проекта задача?", projects);
+    if (!project) return;
+    projectId = project.id;
   }
-  project ??= await pickProject(conversation, ctx, "Для какого проекта задача?", projects);
-  if (!project) return;
-  const { id: projectId, name: projectName } = project;
 
   let title = prefill?.title;
-  if (title) {
-    const where = projectId ? `в проекте «${projectName}»` : "без проекта (личная)";
-    if (!(await confirm(conversation, ctx, `Создаю задачу «${title}» ${where}. Всё верно?`, "✅ Создать"))) return;
-  } else {
-    await ctx.reply("Что нужно сделать?\n(или напиши /menu, чтобы отменить)");
-    title = await waitForText(conversation, ctx, MAX_TITLE_LENGTH);
+  let deadline = prefill?.deadline ?? null;
+  if (!title) {
+    await ctx.reply("Что нужно сделать? Можно сразу со сроком, например «сделать макет до пятницы».\n(или напиши /menu, чтобы отменить)");
+    const text = await waitForText(conversation, ctx, MAX_TITLE_LENGTH);
+    const today = toDateStr(new Date(await conversation.now()), user.timezone);
+    ({ title, deadline } = await conversation.external(() => extractDeadline(text, today)));
   }
 
-  await conversation.external(() =>
-    prisma.task.create({ data: { title, projectId, assigneeId: user.id, status: "TODO", createdById: user.id } }));
-
-  await ctx.reply(projectId
-    ? `✅ Задача «${title}» добавлена в проект «${projectName}»`
-    : `✅ Задача «${title}» добавлена (личная)`);
+  const card = await conversation.external(async () => {
+    const task = await createTask({
+      title, projectId, assigneeId: user.id, createdById: user.id, deadline: deadline ? deadlineFromStr(deadline) : null,
+    });
+    const { text, keyboard } = await buildCreatedCard(task.id, user.id);
+    // Результат сохраняется в состоянии диалога, поэтому возвращаем простые данные, а не объект клавиатуры
+    return { text, buttons: keyboard.inline_keyboard };
+  });
+  await ctx.reply(card.text, { reply_markup: { inline_keyboard: card.buttons } });
 }

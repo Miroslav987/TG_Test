@@ -1,10 +1,21 @@
 "use server";
-import { prisma } from "@standup/shared";
+import { randomBytes } from "node:crypto";
+import { getSettings, prisma } from "@standup/shared";
 import { revalidatePath } from "next/cache";
+import { requireAdmin } from "../lib/auth";
+
+/** Без админа, который может войти, управлять системой будет некому. */
+async function isLastAdmin(userId: string): Promise<boolean> {
+  const admins = await prisma.user.findMany({
+    where: { isAdmin: true, isActive: true, telegramId: { not: null } }, select: { id: true },
+  });
+  return admins.length === 1 && admins[0].id === userId;
+}
 
 export async function createUser(formData: FormData) {
+  await requireAdmin();
   const name = formData.get("name") as string;
-  const inviteToken = Math.random().toString(36).substring(2, 10);
+  const inviteToken = randomBytes(16).toString("base64url");
   
   // Собираем массив ID ролей
   const roleIds = formData.getAll("roleIds").map(id => String(id));
@@ -13,7 +24,7 @@ export async function createUser(formData: FormData) {
     data: { 
       name, 
       inviteToken,
-      timezone: "Asia/Bishkek",
+      timezone: (await getSettings()).timezone,
       roles: { connect: roleIds.map(id => ({ id })) } // Подключаем выбранные роли
     }
   });
@@ -21,6 +32,7 @@ export async function createUser(formData: FormData) {
 }
 
 export async function updateUser(formData: FormData) {
+  await requireAdmin();
   const id = formData.get("userId") as string;
   const name = formData.get("name") as string;
   const timezone = formData.get("timezone") as string;
@@ -38,6 +50,7 @@ export async function updateUser(formData: FormData) {
       workStart, 
       workEnd, 
       workDays,
+      morningCheckIn: formData.get("morningCheckIn") === "on",
       roles: { set: roleIds.map(id => ({ id })) } // Перезаписываем список ролей
     }
   });
@@ -45,8 +58,10 @@ export async function updateUser(formData: FormData) {
 }
 
 export async function toggleUserStatus(formData: FormData) {
+  await requireAdmin();
   const id = formData.get("userId") as string;
   const isActive = formData.get("isActive") === "true";
+  if (isActive && await isLastAdmin(id)) return;
 
   await prisma.user.update({
     where: { id },
@@ -56,6 +71,7 @@ export async function toggleUserStatus(formData: FormData) {
 }
 
 export async function deleteUser(formData: FormData) {
+  await requireAdmin();
   const id = formData.get("userId") as string;
   try {
     // Перепроверяем на сервере, что истории реально нет (защита от гонки/хаков)
@@ -74,8 +90,10 @@ export async function deleteUser(formData: FormData) {
 }
 
 export async function toggleAdmin(formData: FormData) {
+  await requireAdmin();
   const id = formData.get("userId") as string;
   const isAdmin = formData.get("isAdmin") === "true";
+  if (isAdmin && await isLastAdmin(id)) return;
 
   await prisma.user.update({
     where: { id },

@@ -1,13 +1,13 @@
 import { InlineKeyboard } from "grammy";
 import { formatInTimeZone } from "date-fns-tz";
-import { analyzeEveningReport, prisma, startOfDayInTz } from "@standup/shared";
+import { analyzeEveningReport, getPlannedTasks, notifyTasksCompleted, ownTasksWhere, prisma, startOfDayInTz } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
 import {
-  normalizeAnalysis, saveEveningReport, updateStreak, type DraftAction, type DraftTask,
+  normalizeAnalysis, saveEveningReport, updateStreak, type DraftAction, type DraftTask, type SavedReport,
 } from "../services/eveningReport";
-import { deleteMessage, explainWith, pickOne } from "../utils/dialog";
+import { deleteMessage, explainWith, pickOne, readTextOrVoice } from "../utils/dialog";
 import { joinLines, truncate } from "../utils/text";
-import { transcribeVoice } from "../utils/voice";
+import { askBlocker } from "./editTask";
 
 // Telegram принимает до 100 кнопок в сообщении, на задачу уходит до трёх
 const MAX_TASKS_WITH_BUTTONS = 30;
@@ -18,6 +18,7 @@ const MAX_DRAFT_SUMMARY_LENGTH = 800;
 const TOGGLED: Record<DraftAction, DraftAction> = {
   DONE: "POSTPONE",
   POSTPONE: "DONE",
+  BLOCK: "DONE",
   CREATE_DONE: "CREATE_OPEN",
   CREATE_OPEN: "CREATE_DONE",
 };
@@ -25,6 +26,7 @@ const SECTIONS: [DraftAction, string][] = [
   ["DONE", "✅ Закрою существующие задачи:"],
   ["CREATE_DONE", "🆕 Создам новые (сразу выполненные):"],
   ["CREATE_OPEN", "🆕 Создам новые (на будущее):"],
+  ["BLOCK", "⛔ Отмечу заблокированными:"],
   ["POSTPONE", "➡️ Остаются открытыми:"],
 ];
 
@@ -49,7 +51,7 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
 
   const openTasks = await conversation.external(() =>
     prisma.task.findMany({
-      where: { status: { not: "DONE" }, OR: [{ assigneeId: user.id }, { assigneeId: null, createdById: user.id }] },
+      where: { status: { not: "DONE" }, ...ownTasksWhere(user.id) },
       include: { project: { select: { name: true } } },
     }));
   const projects = await conversation.external(() =>
@@ -58,9 +60,18 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
       select: { id: true, name: true },
     }));
 
-  let draftTasks: DraftTask[] = [];
-  let summary = "";
+  const plannedTasks = await conversation.external(() =>
+    getPlannedTasks(user.id, startOfDayInTz(new Date(), user.timezone)));
+  const plannedDone = plannedTasks.filter((task) => task.status === "DONE");
+
   let nextRefId = 1;
+  // Отчёт начинается с утреннего плана: невыполненное остаётся на виду, даже если о нём не рассказали
+  let draftTasks: DraftTask[] = openTasks
+    .filter((task) => plannedTasks.some((planned) => planned.id === task.id))
+    .map((task) => ({
+      refId: nextRefId++, originalId: task.id, action: "POSTPONE", title: task.title, projectId: task.projectId,
+    }));
+  let summary = "";
   let draftMessageId: number | undefined;
   /** Номер новой задачи, для которой сейчас выбирают проект. */
   let projectForRefId: number | null = null;
@@ -76,7 +87,8 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
       const tasks = draftTasks.filter((task) => task.action === action);
       if (tasks.length === 0) return [];
       return [`\n${title}`, ...tasks.map((task) =>
-        `   ${task.refId}. ${truncate(task.title, MAX_DRAFT_TITLE_LENGTH)} — ${truncate(projectName(task.projectId), 50)}`)];
+        `   ${task.refId}. ${truncate(task.title, MAX_DRAFT_TITLE_LENGTH)} — ${truncate(projectName(task.projectId), 50)}` +
+        (task.action === "BLOCK" && task.reason ? ` (${truncate(task.reason, 100)})` : ""))];
     });
     const list = lines.length > 0 ? joinLines(lines, 3800 - summaryText.length) : "\nПока нет задач.";
 
@@ -134,8 +146,10 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
 
     summary = [summary, analysis.summary].filter(Boolean).join(" ");
     for (const task of analysis.tasks) {
-      if (task.originalId && draftTasks.some((draft) => draft.originalId === task.originalId)) continue;
-      draftTasks.push({ ...task, refId: nextRefId++ });
+      const known = task.originalId && draftTasks.find((draft) => draft.originalId === task.originalId);
+      if (!known) draftTasks.push({ ...task, refId: nextRefId++ });
+      // «Не успел» не отменяет уже отмеченное: модель часто относит сюда всё, о чём не сказали
+      else if (task.action !== "POSTPONE") Object.assign(known, { action: task.action, reason: task.reason });
     }
 
     for (const { title, action } of analysis.unclear) {
@@ -156,13 +170,21 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
 
   if (initialText) {
     if (!(await addToDraft(initialText))) return;
+  } else if (plannedTasks.length > 0) {
+    const done = plannedDone.map((task) => `✅ ${truncate(task.title, MAX_DRAFT_TITLE_LENGTH)}`);
+    const next = draftTasks.length > 0
+      ? "\nОтметь ниже, что ещё сделано, или расскажи об этом голосовым или текстом."
+      : "\n🎉 План выполнен! Расскажи голосовым или текстом, что ещё было за день, или сразу сохрани отчёт.";
+    await ctx.reply(joinLines([`🌅 План на сегодня: сделано ${plannedDone.length} из ${plannedTasks.length}`, ...done, next]));
+    await sendDraft();
   } else {
     await ctx.reply(isBeforeEnd
       ? "📝 Можно подвести итоги заранее. Расскажи голосовым или текстом, что уже сделано, что переносится и какие новые задачи появились.\n(или напиши /menu для отмены)"
       : "🌆 Рабочий день подошёл к концу. Расскажи голосовым сообщением или текстом, что успел сделать, что переносится на потом и какие новые задачи появились.\n(или напиши /menu для отмены)");
   }
 
-  while (true) {
+  let saved: SavedReport | null = null;
+  while (!saved) {
     const input = await conversation.waitUntil(
       (c) => Boolean(c.message?.text || c.message?.voice) ||
         (c.callbackQuery?.data !== undefined && c.callbackQuery.message?.message_id === draftMessageId),
@@ -179,13 +201,12 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
         return;
       }
       if (data === "draft_save") {
-        const saved = await conversation.external(async () => {
+        saved = await conversation.external(async () => {
           try {
-            await saveEveningReport(user.id, draftTasks, summary);
-            return true;
+            return await saveEveningReport(user.id, draftTasks, summary);
           } catch (error) {
             console.error("Не удалось сохранить вечерний отчёт:", error);
-            return false;
+            return null;
           }
         });
         if (!saved) {
@@ -194,7 +215,7 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
           continue;
         }
         await ctx.api.editMessageReplyMarkup(ctx.chat!.id, draftMessageId!).catch(() => {});
-        break;
+        continue;
       }
       if (data === "draft_add") {
         await removeDraft();
@@ -226,21 +247,10 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
     await removeDraft();
     projectForRefId = null;
 
-    let report = input.message!.text ?? "";
-    if (input.message!.voice) {
-      const waitMessage = await ctx.reply("⏳ Расшифровываю аудио...");
-      try {
-        const file = await input.getFile();
-        report = await conversation.external(() => transcribeVoice(file.file_path));
-      } catch (error) {
-        await conversation.error("Ошибка расшифровки вечернего отчёта:", error);
-        await deleteMessage(ctx, waitMessage.message_id);
-        await ctx.reply("Не смог расшифровать аудио. Попробуй ещё раз или напиши текстом.");
-        if (draftTasks.length > 0 || summary) await sendDraft();
-        continue;
-      }
-      await deleteMessage(ctx, waitMessage.message_id);
-      await ctx.reply(`🎤 Понял: «${truncate(report, 3900)}»`);
+    const report = await readTextOrVoice(conversation, ctx, input);
+    if (!report) {
+      if (draftTasks.length > 0 || summary) await sendDraft();
+      continue;
     }
 
     if (!(await addToDraft(report))) return;
@@ -259,4 +269,10 @@ export async function eveningConversation(conversation: MyConversation, ctx: Dia
     }
   });
   if (streak !== null && streak >= 2) await ctx.reply(`🔥 ${streak} дней подряд без пропусков! Красавчик!`);
+
+  const { completedIds, needHelper } = saved;
+  await conversation.external(() => notifyTasksCompleted(completedIds, user));
+  for (const { taskId, title, reason } of needHelper) {
+    if (!(await askBlocker(conversation, ctx, user, taskId, title, reason))) return;
+  }
 }

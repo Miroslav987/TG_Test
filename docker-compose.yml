@@ -10,6 +10,66 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
       - standup_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-standup_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # ОБНОВЛЕНИЕ СХЕМЫ БАЗЫ: выполняется один раз и завершается. При ошибке бот и админка не запустятся
+  migrate:
+    build:
+      context: https://github.com/Miroslav987/TG_Test.git
+      args:
+        NEXT_PUBLIC_BOT_USERNAME: ${NEXT_PUBLIC_BOT_USERNAME}
+        NEXT_PUBLIC_APP_URL: ${APP_URL}
+    container_name: standup_migrate
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: node shared/scripts/migrate.mjs
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-standup_db}
+
+  # РЕЗЕРВНЫЕ КОПИИ: раз в сутки, по файлу на каждое число месяца. Восстановление описано в README
+  backup:
+    image: postgres:15-alpine
+    container_name: standup_backup
+    restart: unless-stopped
+    init: true
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:-standup_db}
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+    command:
+      - sh
+      - -c
+      - |
+        umask 077
+        while true; do
+          name="standup_day_$$(date -u +%d).dump"
+          # Если копия за это число свежая, ждём. Недописанная копия не должна заменить готовую
+          if ! find "/backups/$$name" -mmin -1440 2>/dev/null | grep -q .; then
+            if pg_dump -Fc -f /backups/unfinished.tmp && mv /backups/unfinished.tmp "/backups/$$name"; then
+              echo "Копия готова: $$name"
+            else
+              echo "Не удалось сделать копию, повторю через 10 минут" >&2
+            fi
+          fi
+          sleep 600
+        done
+    healthcheck:
+      # unhealthy, если свежей копии нет больше суток
+      test: ["CMD-SHELL", "find /backups -name 'standup_day_*.dump' -mmin -1560 | grep -q ."]
+      interval: 1m
+      start_period: 1m
 
   # TELEGRAM БОТ
   bot:
@@ -21,13 +81,18 @@ services:
     container_name: standup_bot
     restart: unless-stopped
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     command: pnpm --filter bot run start
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-standup_db}
       BOT_TOKEN: ${BOT_TOKEN}
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       APP_URL: ${APP_URL}
+      ENABLE_MORNING_CHECKIN: ${ENABLE_MORNING_CHECKIN:-false}
+      ADMIN_TELEGRAM_ID: ${ADMIN_TELEGRAM_ID:-}
 
   # ПАНЕЛЬ УПРАВЛЕНИЯ (NEXT.JS)
   admin:
@@ -39,13 +104,19 @@ services:
     container_name: standup_admin
     restart: unless-stopped
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "3000:3000"
-    command: sh -c "pnpm exec prisma db push --schema=shared/prisma/schema.prisma --accept-data-loss && pnpm --filter admin run start"
+    command: pnpm --filter admin run start
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-standup_db}
       AUTH_SECRET: ${AUTH_SECRET}
+      BOT_TOKEN: ${BOT_TOKEN}
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      APP_URL: ${APP_URL}
       NEXTAUTH_URL: ${APP_URL}
       NEXT_PUBLIC_BOT_USERNAME: ${NEXT_PUBLIC_BOT_USERNAME}
       NEXT_PUBLIC_APP_URL: ${APP_URL}

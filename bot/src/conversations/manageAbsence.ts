@@ -1,7 +1,7 @@
 import { InlineKeyboard } from "grammy";
 import { escapeHtml, prisma, toDateStr } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
-import { notifyAdmins } from "../services/notify";
+import { notifyAboutAbsence } from "../services/notify";
 import {
   formatDraft, isCancelWord, parseAbsenceWithGemini, shiftDraft, toAbsenceData, toDraft, validateAbsence,
   type AbsenceValidation,
@@ -40,7 +40,7 @@ export async function manageAbsenceConversation(
       prisma.absence.updateMany({ where: { id: absenceId }, data: { status: "CANCELLED" } }));
     await ctx.reply("✅ Отсутствие удалено, возвращаю расписание.");
     await conversation.external(() =>
-      notifyAdmins(`↩️ <b>${userName}</b> отменил(а) ранее заявленное отсутствие (было: ${oldDescription}).`));
+      notifyAboutAbsence(user.id, `↩️ <b>${userName}</b> отменил(а) ранее заявленное отсутствие (было: ${oldDescription}).`));
     return;
   }
 
@@ -109,5 +109,5 @@ export async function manageAbsenceConversation(
 
   await ctx.reply(`Готово: ${newDescription} 👌`);
   await conversation.external(() =>
-    notifyAdmins(`🏖 <b>${userName}</b> изменил(а) отсутствие.\nБыло: ${oldDescription}\nСтало: ${newDescription}`));
+    notifyAboutAbsence(user.id, `🏖 <b>${userName}</b> изменил(а) отсутствие.\nБыло: ${oldDescription}\nСтало: ${newDescription}`));
 }

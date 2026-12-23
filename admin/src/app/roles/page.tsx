@@ -1,8 +1,10 @@
 import { prisma } from "@standup/shared";
 import { createRole } from "../../actions/roles";
+import { requireAdmin } from "../../lib/auth";
 import RoleItem from "../../components/RoleItem";
 
 export default async function RolesPage() {
+  await requireAdmin();
   const roles = await prisma.role.findMany({ include: { _count: { select: { users: true } } }, orderBy: { name: 'asc' } });
 
   return (

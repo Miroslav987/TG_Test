@@ -3,8 +3,10 @@ import { createUser, toggleUserStatus, toggleAdmin } from "../actions/users";
 import EditUser from "../components/EditUser";
 import DeleteUserButton from "../components/DeleteUserButton";
 import Link from "next/link";
+import { requireAdmin } from "../lib/auth";
 
 export default async function UsersPage() {
+  await requireAdmin();
   const users = await prisma.user.findMany({ 
     include: { 
       roles: true, 
@@ -66,7 +68,8 @@ function UserCard({ user, roles, isActive }: { user: any, roles: any[], isActive
     timezone: user.timezone,
     workStart: user.workStart,
     workEnd: user.workEnd,
-    workDays: user.workDays
+    workDays: user.workDays,
+    morningCheckIn: user.morningCheckIn,
   };
 
   return (

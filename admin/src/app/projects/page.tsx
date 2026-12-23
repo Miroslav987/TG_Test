@@ -1,15 +1,25 @@
-import { prisma } from "@standup/shared";
-import { createProject, addUserToProject, createTask, toggleProjectStatus } from "../../actions/projects";
+import { getSettings, prisma, toDateStr, visibleProjectsWhere } from "@standup/shared";
+import { addUserToProject, createProject, toggleProjectStatus } from "../../actions/projects";
+import { createTask } from "../../actions/tasks";
+import { PersonOptions } from "../../components/PersonOptions";
+import { requireManager } from "../../lib/auth";
+import { listPeople } from "../../lib/people";
 import DeleteProjectButton from "@/components/DeleteProjectButton";
-import ProjectUserBadge from "../../components/ProjectUserBadge"; // <-- ДОБАВЛЕНО
-import ProjectTaskItem from "../../components/ProjectTaskItem";   // <-- ДОБАВЛЕНО
+import ProjectUserBadge from "../../components/ProjectUserBadge";
+import ProjectTaskItem from "../../components/ProjectTaskItem";
 
 export default async function ProjectsPage() {
-  const allUsers = await prisma.user.findMany({ orderBy: { name: 'asc' } });
+  const user = await requireManager();
+  const { timezone } = await getSettings();
+  const today = toDateStr(new Date(), timezone);
+  const people = await listPeople();
   const projects = await prisma.project.findMany({
+    where: visibleProjectsWhere(user),
     include: { 
-      users: true, 
-      tasks: { include: { assignee: true } },
+      // Только нужные поля: данные участников уходят в браузер
+      users: { select: { id: true, name: true }, orderBy: { name: 'asc' } },
+      managers: { select: { id: true } },
+      tasks: { include: { assignee: { select: { id: true, name: true } } }, orderBy: [{ deadline: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }] },
       _count: { select: { tasks: true, reports: true } }
     },
     orderBy: { name: 'asc' }
@@ -19,7 +29,15 @@ export default async function ProjectsPage() {
   const archivedProjects = projects.filter(p => !p.isActive);
 
   const ProjectCard = ({ project }: { project: any }) => {
-    const availableUsers = allUsers.filter(u => !project.users.some((pu: any) => pu.id === u.id));
+    const isMember = ({ id }: { id: string }) => project.users.some((member: any) => member.id === id);
+    const availableUsers = people.filter(person => !isMember(person));
+    const members = people.filter(isMember);
+    const helpers = people.filter(person => person.id !== user.id);
+    const openTasks = project.tasks.filter((task: any) => task.status !== "DONE");
+    const doneTasks = project.tasks.filter((task: any) => task.status === "DONE");
+    const renderTask = (task: any) => (
+      <ProjectTaskItem key={task.id} task={task} members={members} helpers={helpers} today={today} timezone={timezone} />
+    );
     const canDelete = project._count.tasks === 0 && project._count.reports === 0;
 
     return (
@@ -27,7 +45,7 @@ export default async function ProjectsPage() {
         <div className="flex flex-col md:flex-row justify-between md:items-center mb-6 gap-4 border-b pb-4">
           <h2 className="text-xl font-bold">{project.name} {!project.isActive && "(Архив)"}</h2>
           
-          <div className="flex items-center gap-4 text-sm font-medium">
+          {user.isAdmin && <div className="flex items-center gap-4 text-sm font-medium">
             <form action={toggleProjectStatus}>
               <input type="hidden" name="projectId" value={project.id} />
               <input type="hidden" name="isActive" value={String(project.isActive)} />
@@ -43,21 +61,26 @@ export default async function ProjectsPage() {
                 Нельзя удалить — есть история
               </span>
             )}
-          </div>
+          </div>}
         </div>
         
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
           <div>
             <h3 className="font-semibold mb-2 text-gray-700 border-b pb-1">Участники ({project.users.length})</h3>
             <div className="flex flex-wrap gap-2 mb-4">
-              {/* ЗАМЕНЕНО НА КЛИЕНТСКИЙ КОМПОНЕНТ */}
               {project.users.map((u: any) => (
-                <ProjectUserBadge key={u.id} user={u} projectId={project.id} />
+                <ProjectUserBadge
+                  key={u.id}
+                  user={u}
+                  projectId={project.id}
+                  isManager={project.managers.some((manager: any) => manager.id === u.id)}
+                  canEdit={user.isAdmin}
+                />
               ))}
               {project.users.length === 0 && <span className="text-gray-500 text-sm">Нет участников</span>}
             </div>
             
-            {availableUsers.length > 0 && project.isActive && (
+            {user.isAdmin && availableUsers.length > 0 && project.isActive && (
               <form action={addUserToProject} className="flex gap-2">
                 <input type="hidden" name="projectId" value={project.id} />
                 <select name="userId" required className="p-1.5 border rounded text-sm flex-1">
@@ -72,11 +95,14 @@ export default async function ProjectsPage() {
           <div>
             <h3 className="font-semibold mb-2 text-gray-700 border-b pb-1">Задачи проекта</h3>
             <div className="mb-4">
-              {/* ЗАМЕНЕНО НА КЛИЕНТСКИЙ КОМПОНЕНТ */}
-              {project.tasks.map((task: any) => (
-                <ProjectTaskItem key={task.id} task={task} projectUsers={project.users} />
-              ))}
-              {project.tasks.length === 0 && <span className="text-gray-500 text-sm">Нет задач</span>}
+              {openTasks.map(renderTask)}
+              {openTasks.length === 0 && <span className="text-gray-500 text-sm">Нет открытых задач</span>}
+              {doneTasks.length > 0 && (
+                <details className="mt-3">
+                  <summary className="cursor-pointer text-sm text-gray-600 mb-2">✅ Выполненные ({doneTasks.length})</summary>
+                  {doneTasks.map(renderTask)}
+                </details>
+              )}
             </div>
 
             {project.isActive && (
@@ -84,9 +110,9 @@ export default async function ProjectsPage() {
                 <input type="hidden" name="projectId" value={project.id} />
                 <input name="title" placeholder="Название новой задачи" required className="w-full p-1.5 border rounded" />
                 <div className="flex gap-2">
-                  <select name="assigneeId" className="p-1.5 border rounded flex-1">
+                  <select name="assigneeId" className="p-1.5 border rounded flex-1 min-w-0">
                     <option value="">Без исполнителя</option>
-                    {project.users.map((u: any) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                    <PersonOptions people={members} />
                   </select>
                   <input type="date" name="deadline" className="p-1.5 border rounded text-gray-500" title="Дедлайн" />
                 </div>
@@ -103,11 +129,11 @@ export default async function ProjectsPage() {
     <div>
       <h1 className="text-2xl font-bold mb-6">Проекты</h1>
 
-      <form action={createProject} className="mb-8 p-6 bg-white rounded-lg shadow-sm border max-w-md">
+      {user.isAdmin && <form action={createProject} className="mb-8 p-6 bg-white rounded-lg shadow-sm border max-w-md">
         <h3 className="text-lg font-medium mb-4">Создать новый проект</h3>
         <input name="name" placeholder="Название проекта" required className="w-full mb-3 p-2 border rounded" />
         <button type="submit" className="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700">Создать</button>
-      </form>
+      </form>}
 
       <div className="space-y-6 mb-12">
         {activeProjects.map(project => <ProjectCard key={project.id} project={project} />)}

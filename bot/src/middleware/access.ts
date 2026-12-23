@@ -1,5 +1,5 @@
 import type { NextFunction } from "grammy";
-import { prisma } from "@standup/shared";
+import { actorInclude, prisma } from "@standup/shared";
 import type { MyContext } from "../context";
 import { markBotUnblocked } from "../services/notify";
 
@@ -16,7 +16,7 @@ export async function requireUser(ctx: MyContext, next: NextFunction): Promise<v
   if (!ctx.from) return;
   if (ctx.hasCommand("start")) return next();
 
-  const user = await prisma.user.findUnique({ where: { telegramId: ctx.from.id } });
+  const user = await prisma.user.findUnique({ where: { telegramId: ctx.from.id }, include: actorInclude });
   if (!user) return deny(ctx, "Для использования бота нужна ссылка-приглашение. Попроси её у администратора.");
   if (!user.isActive) return deny(ctx, "Твой доступ к боту отключён. Обратись к администратору.");
 

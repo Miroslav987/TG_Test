@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fromZonedTime } from "date-fns-tz";
-import { escapeHtml, getPeriodStart, shiftDateStr, type Question } from "@standup/shared";
+import { escapeHtml, getPeriodStart, nextWorkingDate, shiftDateStr, type Question } from "@standup/shared";
 import { normalizeAnalysis } from "../src/services/eveningReport";
 import { formatDraft, validateAbsence, type AbsenceDraft } from "../src/utils/absences";
+import { parseSimpleDeadline, validateDeadline } from "../src/utils/deadline";
 import {
   findCurrentAbsence, getDueSince, isEveningReminderTime, isWorkingTime, normalizeTime,
 } from "../src/utils/schedule";
@@ -125,6 +126,38 @@ describe("отсутствия", () => {
   });
 });
 
+describe("сроки", () => {
+  const today = "2026-12-23";
+  const past = { ok: false, reason: "PAST" }, unclear = { ok: false, reason: "UNCLEAR" };
+  const on = (date: string) => ({ ok: true, date });
+
+  it("простые записи разбирает без модели", () => {
+    assert.deepEqual(parseSimpleDeadline("Завтра", today), on("2026-12-24"));
+    assert.deepEqual(parseSimpleDeadline("до 25.12", today), on("2026-12-25"));
+    assert.deepEqual(parseSimpleDeadline("1/2/27", today), on("2027-02-01"));
+    // Без года — ближайшая такая дата
+    assert.deepEqual(parseSimpleDeadline("10.01", today), on("2027-01-10"));
+    assert.deepEqual(parseSimpleDeadline("22.12.2026", today), past);
+    for (const bad of ["31.02", "45.13", "31.02.2027"]) assert.deepEqual(parseSimpleDeadline(bad, today), unclear, bad);
+    assert.equal(parseSimpleDeadline("в пятницу", today), null);
+  });
+
+  it("не верит дате от модели на слово", () => {
+    assert.deepEqual(validateDeadline(today, today), on(today));
+    assert.deepEqual(validateDeadline("2026-12-22", today), past);
+    for (const bad of [null, "завтра", "2026-02-30", "2036-01-01", 5]) assert.deepEqual(validateDeadline(bad, today), unclear, String(bad));
+  });
+
+  it("следующий рабочий день пропускает выходные и отсутствия", () => {
+    const user = { ...schedule, absences: [] };
+    assert.equal(nextWorkingDate(user, "2026-12-23"), "2026-12-24");
+    assert.equal(nextWorkingDate(user, "2026-12-25"), "2026-12-28"); // пятница → понедельник
+    const vacation = { type: "RANGE" as const, startDate: at("2026-12-28T00:00"), endDate: at("2026-12-29T00:00") };
+    assert.equal(nextWorkingDate({ ...user, absences: [vacation] }, "2026-12-25"), "2026-12-30");
+    assert.equal(nextWorkingDate({ ...user, workDays: [] }, "2026-12-25"), null);
+  });
+});
+
 describe("тексты и ответы ИИ", () => {
   it("экранирует HTML и ограничивает длину", () => {
     assert.equal(escapeHtml("a<b> & user_id"), "a&lt;b&gt; &amp; user_id");
@@ -149,5 +182,16 @@ describe("тексты и ответы ИИ", () => {
       ],
       unclear: [{ title: "Чужая", action: "CREATE_DONE" }, { title: "Неясная", action: "CREATE_DONE" }],
     });
+  });
+
+  it("блокеры: выполненное важнее, препятствие важнее переноса", () => {
+    const open = ["t1", "t2", "t3"].map((id) => ({ id, title: id, projectId: null }));
+    const { tasks } = normalizeAnalysis({
+      markDoneIds: ["t1"], postponeIds: ["t2"],
+      blocked: [{ id: "t1", reason: "?" }, { id: "t2", reason: " Жду доступ " }, { id: "t3" }, { id: "нет", reason: "x" }, null],
+    }, open, []);
+    assert.deepEqual(tasks.map(({ originalId, action, reason }) => [originalId, action, reason]), [
+      ["t1", "DONE", undefined], ["t2", "BLOCK", "Жду доступ"], ["t3", "BLOCK", ""],
+    ]);
   });
 });

@@ -7,20 +7,8 @@ function LoginContent() {
   const searchParams = useSearchParams();
   const error = searchParams.get("error");
 
-console.log(1);
-
   useEffect(() => {
-    console.log("[DEBUG] эффект запустился, containerRef.current =", containerRef.current);
-    console.log("[DEBUG] NEXT_PUBLIC_BOT_USERNAME =", JSON.stringify(process.env.NEXT_PUBLIC_BOT_USERNAME));
-
-    if (!containerRef.current) {
-      console.log("[DEBUG] контейнера нет, выходим");
-      return;
-    }
-    if (containerRef.current.children.length > 0) {
-      console.log("[DEBUG] в контейнере уже что-то есть, выходим:", containerRef.current.innerHTML);
-      return;
-    }
+    if (!containerRef.current || containerRef.current.children.length > 0) return;
 
     const script = document.createElement("script");
     script.src = "https://telegram.org/js/telegram-widget.js?22";
@@ -29,11 +17,8 @@ console.log(1);
     script.setAttribute("data-auth-url", "/api/auth/telegram");
     script.setAttribute("data-request-access", "write");
     script.async = true;
-    script.onload = () => console.log("[DEBUG] telegram-widget.js ЗАГРУЗИЛСЯ УСПЕШНО");
-    script.onerror = (e) => console.log("[DEBUG] telegram-widget.js ОШИБКА ЗАГРУЗКИ", e);
 
     containerRef.current.appendChild(script);
-    console.log("[DEBUG] script добавлен в DOM, содержимое контейнера:", containerRef.current.innerHTML);
   }, []);
 
   return (
@@ -43,7 +28,7 @@ console.log(1);
 
       {error === 'denied' && (
         <div className="mb-6 p-3 bg-red-50 text-red-700 rounded text-sm">
-          У вас нет прав администратора или аккаунт неактивен.
+          Аккаунт не найден или отключён. Обратитесь к администратору.
         </div>
       )}
       {error === 'invalid' && (

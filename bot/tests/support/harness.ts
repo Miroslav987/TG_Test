@@ -92,7 +92,8 @@ function isValidHtml(text: string): boolean {
 
 /** Подмена Gemini: ответы берутся из очереди. */
 export const gemini = {
-  replies: [] as (string | object)[],
+  /** Число вместо ответа — код ошибки сервера. */
+  replies: [] as (string | object | number)[],
   install() {
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (input, init) => {
@@ -100,6 +101,7 @@ export const gemini = {
       if (!url.includes("generativelanguage.googleapis.com")) return realFetch(input, init);
       const reply = gemini.replies.shift();
       if (reply === undefined) return new Response("no reply", { status: 500 });
+      if (typeof reply === "number") return new Response("error", { status: reply });
       const text = typeof reply === "string" ? reply : JSON.stringify(reply);
       return Response.json({ candidates: [{ content: { role: "model", parts: [{ text }] }, finishReason: "STOP" }] });
     };
@@ -117,7 +119,7 @@ export async function prepareDatabase() {
 }
 
 export async function clearDatabase() {
-  const tables = ["Answer", "CheckIn", "QuestionDelivery", "Question", "Task", "Report", "Project", "Absence", "User", "Role", "BotState"];
+  const tables = ["Settings", "Pause", "Blocker", "TaskComment", "TaskEvent", "Answer", "CheckIn", "QuestionDelivery", "Question", "Task", "Report", "Project", "Absence", "User", "Role", "BotState"];
   await prisma.$executeRawUnsafe(`TRUNCATE ${tables.map((table) => `"${schemaName}"."${table}"`).join(", ")} CASCADE`);
 }
 

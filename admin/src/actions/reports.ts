@@ -1,47 +1,51 @@
 "use server";
-import { prisma, generateProjectReport, generateEmployeeReport } from "@standup/shared";
+import {
+  fromDateStr, generateEmployeeReport, generateProjectReport, getPeriodStart, getSettings, isDateStr, managesProject, prisma,
+  safeTimezone, shiftDateStr,
+} from "@standup/shared";
 import { revalidatePath } from "next/cache";
-import { startOfWeek, startOfMonth, startOfDay, endOfDay } from "date-fns";
+import { requireAdmin, requireManager } from "../lib/auth";
+import { text } from "../lib/form";
 
-function parseDates(formData: FormData) {
-  const period = formData.get("period") as string || "week";
+/** Границы периода в указанном поясе. */
+function parseDates(formData: FormData, timezone: string) {
+  const period = formData.get("period");
   const now = new Date();
-  let startDate: Date, endDate: Date;
-
-  if (period === "week") {
-    startDate = startOfWeek(now, { weekStartsOn: 1 });
-    endDate = now;
-  } else if (period === "month") {
-    startDate = startOfMonth(now);
-    endDate = now;
-  } else {
-    // custom
-    const fromStr = formData.get("from") as string;
-    const toStr = formData.get("to") as string;
-    startDate = fromStr ? startOfDay(new Date(fromStr)) : startOfMonth(now);
-    endDate = toStr ? endOfDay(new Date(toStr)) : endOfDay(now);
+  if (period === "custom") {
+    const from = formData.get("from");
+    const to = formData.get("to");
+    const startDate = isDateStr(from) ? fromDateStr(from, timezone) : getPeriodStart("month", now, timezone);
+    // Последний день входит целиком: до полуночи следующего
+    const endDate = isDateStr(to) ? new Date(fromDateStr(shiftDateStr(to, 1), timezone).getTime() - 1) : now;
+    return { startDate, endDate };
   }
-  return { startDate, endDate };
+  return { startDate: getPeriodStart(period === "month" ? "month" : "week", now, timezone), endDate: now };
 }
 
 export async function generateAndSaveReport(formData: FormData) {
-  const projectId = formData.get("projectId") as string;
-  if (!projectId) return;
+  const user = await requireManager();
+  const projectId = text(formData, "projectId");
+  if (!projectId || !managesProject(user, projectId)) return;
 
-  const { startDate, endDate } = parseDates(formData);
-  const content = await generateProjectReport(projectId, startDate, endDate);
+  const { timezone } = await getSettings();
+  const { startDate, endDate } = parseDates(formData, timezone);
+  const content = await generateProjectReport(projectId, startDate, endDate, timezone);
 
   await prisma.report.create({ data: { projectId, content } });
   revalidatePath("/reports");
 }
 
+/** В отчёт по сотруднику попадают все его проекты, поэтому он доступен только админу. */
 export async function generateAndSaveEmployeeReport(formData: FormData) {
-  const userId = formData.get("userId") as string;
-  if (!userId) return;
+  await requireAdmin();
+  const userId = text(formData, "userId");
+  const employee = userId ? await prisma.user.findUnique({ where: { id: userId } }) : null;
+  if (!employee) return;
 
-  const { startDate, endDate } = parseDates(formData);
-  const content = await generateEmployeeReport(userId, startDate, endDate);
+  const timezone = safeTimezone(employee.timezone);
+  const { startDate, endDate } = parseDates(formData, timezone);
+  const content = await generateEmployeeReport(employee.id, startDate, endDate, timezone);
 
-  await prisma.report.create({ data: { userId, content } });
+  await prisma.report.create({ data: { userId: employee.id, content } });
   revalidatePath("/reports");
 }

@@ -1,32 +1,38 @@
-import { prisma } from "@standup/shared";
+import { getSettings, prisma, visibleProjectsWhere } from "@standup/shared";
 import { generateAndSaveReport, generateAndSaveEmployeeReport } from "../../actions/reports";
 import Link from "next/link";
+import { requireManager } from "../../lib/auth";
+import { formatDateTime } from "../../lib/format";
 
 export default async function ReportsPage({ 
   searchParams 
 }: { 
   searchParams: Promise<{ type?: string, projectId?: string, userId?: string, period?: string, from?: string, to?: string }> 
 }) {
+  const viewer = await requireManager();
+  const { timezone } = await getSettings();
   const sp = await searchParams; // Next.js 15+ 
-  const type = sp.type === "employee" ? "employee" : "project";
+  // В отчётах по сотруднику есть все его проекты, поэтому они только для админа
+  const type = sp.type === "employee" && viewer.isAdmin ? "employee" : "project";
   const period = sp.period || "week";
   const projectId = sp.projectId || "";
   const userId = sp.userId || "";
   const from = sp.from || "";
   const to = sp.to || "";
 
-  const projects = await prisma.project.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } });
-  const users = await prisma.user.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } });
-
-  let reports: any[] = [];
-  if (type === "project" && projectId) {
-    reports = await prisma.report.findMany({ where: { projectId }, orderBy: { createdAt: 'desc' } });
-  } else if (type === "employee" && userId) {
-    reports = await prisma.report.findMany({ where: { userId }, orderBy: { createdAt: 'desc' } });
-  }
+  const projects = await prisma.project.findMany({ where: { isActive: true, ...visibleProjectsWhere(viewer) }, orderBy: { name: 'asc' } });
+  const users = viewer.isAdmin ? await prisma.user.findMany({ where: { isActive: true }, orderBy: { name: 'asc' } }) : [];
 
   const selectedProject = projects.find(p => p.id === projectId);
   const selectedUser = users.find(u => u.id === userId);
+
+  // Только среди доступных: чужой проект из адресной строки не откроется
+  let reports: any[] = [];
+  if (type === "project" && selectedProject) {
+    reports = await prisma.report.findMany({ where: { projectId: selectedProject.id }, orderBy: { createdAt: 'desc' } });
+  } else if (type === "employee" && selectedUser) {
+    reports = await prisma.report.findMany({ where: { userId: selectedUser.id }, orderBy: { createdAt: 'desc' } });
+  }
 
   // Хелпер для сохранения стейта в URL
   const buildUrl = (overrides: Record<string, string>) => {
@@ -47,7 +53,7 @@ export default async function ReportsPage({
       {/* 1. НАВИГАЦИЯ */}
       <div className="flex border-b mb-6">
         <Link href={buildUrl({ type: 'project' })} className={`px-4 py-2 border-b-2 font-medium ${type === 'project' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>По проекту</Link>
-        <Link href={buildUrl({ type: 'employee' })} className={`px-4 py-2 border-b-2 font-medium ${type === 'employee' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>По сотруднику</Link>
+        {viewer.isAdmin && <Link href={buildUrl({ type: 'employee' })} className={`px-4 py-2 border-b-2 font-medium ${type === 'employee' ? 'border-blue-600 text-blue-600' : 'border-transparent text-gray-500 hover:text-gray-700'}`}>По сотруднику</Link>}
       </div>
 
       {/* 2. ПИЛЮЛИ ВЫБОРА ПЕРИОДА */}
@@ -90,7 +96,7 @@ export default async function ReportsPage({
               </div>
             </form>
 
-            {projectId && (
+            {selectedProject && (
               <form action={generateAndSaveReport}>
                 <input type="hidden" name="projectId" value={projectId} />
                 <input type="hidden" name="period" value={period} />
@@ -103,10 +109,10 @@ export default async function ReportsPage({
             )}
           </div>
 
-          {projectId && (
+          {selectedProject && (
             <div>
               <h2 className="text-xl font-bold mb-4">История отчётов: {selectedProject?.name}</h2>
-              <ReportsList reports={reports} />
+              <ReportsList reports={reports} timezone={timezone} />
             </div>
           )}
         </>
@@ -145,7 +151,7 @@ export default async function ReportsPage({
               </div>
             </form>
 
-            {userId && (
+            {selectedUser && (
               <form action={generateAndSaveEmployeeReport}>
                 <input type="hidden" name="userId" value={userId} />
                 <input type="hidden" name="period" value={period} />
@@ -158,10 +164,10 @@ export default async function ReportsPage({
             )}
           </div>
 
-          {userId && (
+          {selectedUser && (
             <div>
               <h2 className="text-xl font-bold mb-4">История отчётов: {selectedUser?.name}</h2>
-              <ReportsList reports={reports} />
+              <ReportsList reports={reports} timezone={timezone} />
             </div>
           )}
         </>
@@ -170,7 +176,7 @@ export default async function ReportsPage({
   );
 }
 
-function ReportsList({ reports }: { reports: any[] }) {
+function ReportsList({ reports, timezone }: { reports: any[], timezone: string }) {
   if (reports.length === 0) {
     return <p className="text-gray-500 bg-white p-6 rounded border">Отчётов пока нет. Нажмите кнопку генерации выше.</p>;
   }
@@ -182,7 +188,7 @@ function ReportsList({ reports }: { reports: any[] }) {
           <div className="bg-gray-50 border-b px-4 py-3 flex justify-between items-center">
             <span className="font-semibold text-gray-700">Отчёт #{reports.length - idx}</span>
             <span className="text-sm text-gray-500">
-              {new Date(report.createdAt).toLocaleString("ru-RU", { dateStyle: 'long', timeStyle: 'short' })}
+              {formatDateTime(report.createdAt, timezone)}
             </span>
           </div>
           <div className="p-4 text-gray-800 whitespace-pre-wrap font-sans leading-relaxed">

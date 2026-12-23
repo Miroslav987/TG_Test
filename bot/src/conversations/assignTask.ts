@@ -1,51 +1,73 @@
-import { escapeHtml, prisma, sendTelegramMessage } from "@standup/shared";
+import { createTask, deadlineFromStr, isManager, notifyTaskAssigned, prisma, toDateStr, visibleProjectsWhere } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
-import { pickOne, pickProject, waitForText } from "../utils/dialog";
+import { listColleagues } from "../services/colleagues";
+import { describeDate, extractDeadline } from "../utils/deadline";
+import { askDeadline, pickColleague, pickOne, pickProject, waitForText } from "../utils/dialog";
 import { MAX_TITLE_LENGTH } from "../utils/text";
 
 export async function assignTaskConversation(conversation: MyConversation, ctx: DialogContext) {
-  const admin = await conversation.external((outer) => outer.user);
-  if (!admin.isAdmin) {
-    await ctx.reply("⛔ Эта команда доступна только администраторам.");
+  const manager = await conversation.external((outer) => outer.user);
+  if (!isManager(manager)) {
+    await ctx.reply("⛔ Эта команда доступна только администраторам и руководителям проектов.");
     return;
   }
 
-  const activeUsers = await conversation.external(() =>
-    prisma.user.findMany({ where: { isActive: true, id: { not: admin.id } }, orderBy: { name: "asc" } }));
-  if (activeUsers.length === 0) {
-    await ctx.reply("В системе нет активных сотрудников для назначения задачи.");
+  // Руководитель сначала выбирает проект, потому что от него зависит, кому можно поручить задачу
+  let project: { id: string | null; name: string } | null = null;
+  if (!manager.isAdmin) {
+    const picked = await pickOne(conversation, ctx, {
+      prompt: "Для какого проекта задача?",
+      items: manager.managedProjects.map(({ id, name }) => ({ id, label: name })),
+    });
+    if (!picked) return;
+    project = { id: picked.id, name: picked.label };
+  }
+
+  const members = project?.id ? { projects: { some: { id: project.id } } } : {};
+  const people = await conversation.external(() => listColleagues({ id: { not: manager.id }, ...members }));
+  if (people.length === 0) {
+    await ctx.reply(project
+      ? "В этом проекте пока нет других участников. Добавить их может администратор."
+      : "В системе нет активных сотрудников для назначения задачи.");
     return;
   }
 
-  const assignee = await pickOne(conversation, ctx, {
-    prompt: "Кому назначить задачу?",
-    items: activeUsers.map(({ id, name }) => ({ id, label: name })),
-  });
+  const assignee = await pickColleague(conversation, ctx, { prompt: "Кому назначить задачу?", people });
   if (!assignee) return;
 
-  const projects = await conversation.external(() =>
-    prisma.project.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }));
-  const project = await pickProject(conversation, ctx, "Для какого проекта задача?", projects);
-  if (!project) return;
+  if (!project) {
+    const projects = await conversation.external(() =>
+      prisma.project.findMany({ where: { isActive: true, ...visibleProjectsWhere(manager) }, orderBy: { name: "asc" } }));
+    project = await pickProject(conversation, ctx, "Для какого проекта задача?", projects);
+    if (!project) return;
+  }
 
-  await ctx.reply("Напиши текст задачи:\n(или напиши /menu, чтобы отменить)");
-  const title = await waitForText(conversation, ctx, MAX_TITLE_LENGTH);
+  await ctx.reply("Напиши текст задачи, можно сразу со сроком:\n(или напиши /menu, чтобы отменить)");
+  const text = await waitForText(conversation, ctx, MAX_TITLE_LENGTH);
+  const today = toDateStr(new Date(await conversation.now()), manager.timezone);
+  const extracted = await conversation.external(() => extractDeadline(text, today));
 
+  let { deadline }: { deadline: string | null | undefined } = extracted;
+  if (!deadline) {
+    deadline = await askDeadline(conversation, ctx, "Какой срок?", today);
+    if (deadline === undefined) return;
+  }
+
+  const projectId = project.id;
   const delivered = await conversation.external(async () => {
-    const task = await prisma.task.create({
-      data: { title, projectId: project.id, assigneeId: assignee.id, createdById: admin.id, status: "TODO" },
-      include: { assignee: true },
+    const task = await createTask({
+      title: extracted.title,
+      projectId,
+      assigneeId: assignee.id,
+      createdById: manager.id,
+      deadline: deadline ? deadlineFromStr(deadline) : null,
     });
-    if (!task.assignee?.telegramId) return false;
-    return sendTelegramMessage(
-      task.assignee.telegramId,
-      `📌 <b>Вам назначена новая задача</b>\n${escapeHtml(title)}\n\nОт: ${escapeHtml(admin.name)}\nПроект: ${escapeHtml(project.name)}`,
-      [[{ text: "✅ Принял", callback_data: `ack_task_${task.id}` }]],
-    );
+    return notifyTaskAssigned(task.id, manager);
   });
 
+  const details = deadline ? ` Срок: ${describeDate(deadline)}.` : "";
   const warning = delivered
     ? ""
     : "\n⚠️ Уведомление не доставлено: сотрудник не привязал Telegram или заблокировал бота.";
-  await ctx.reply(`✅ Задача успешно назначена на ${assignee.label}.${warning}`);
+  await ctx.reply(`✅ Задача успешно назначена на ${assignee.label}.${details}${warning}`);
 }

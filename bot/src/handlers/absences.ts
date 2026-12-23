@@ -1,7 +1,7 @@
 import { Composer } from "grammy";
 import { escapeHtml, prisma, toDateStr, type User } from "@standup/shared";
 import type { MyContext } from "../context";
-import { notifyAdmins } from "../services/notify";
+import { notifyAboutAbsence } from "../services/notify";
 import { absenceKeyboard, formatAbsence } from "../utils/absences";
 
 export const absenceActions = new Composer<MyContext>();
@@ -46,7 +46,7 @@ absenceActions.callbackQuery(/^absence_no_(.+)$/, async (ctx) => {
   if (count === 0) return;
 
   await ctx.reply("✅ Отменил отсутствие, буду снова писать по расписанию.");
-  await notifyAdmins(`↩️ <b>${escapeHtml(ctx.user.name)}</b> отменил(а) ранее заявленное отсутствие — уже на связи.`);
+  await notifyAboutAbsence(ctx.user.id, `↩️ <b>${escapeHtml(ctx.user.name)}</b> отменил(а) ранее заявленное отсутствие — уже на связи.`);
 });
 
 absenceHandlers.command("absence", (ctx) => ctx.conversation.enter("absence"));

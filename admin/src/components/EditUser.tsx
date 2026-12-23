@@ -1,12 +1,7 @@
 "use client";
 import { useState } from "react";
 import { updateUser } from "../actions/users";
-
-const TIMEZONES = [
-  "Europe/Moscow", "Asia/Bishkek", "Asia/Almaty", 
-  "Asia/Tashkent", "Asia/Tbilisi", "Asia/Yerevan", 
-  "Europe/Kyiv", "Europe/London", "UTC"
-];
+import { timezoneOptions } from "../lib/timezones";
 
 const DAYS = [
   { id: 1, label: "Пн" }, { id: 2, label: "Вт" }, { id: 3, label: "Ср" },
@@ -53,7 +48,7 @@ export default function EditUser({ user, roles }: { user: any, roles: any[] }) {
         <div>
           <label className="block text-gray-600 mb-1">Часовой пояс</label>
           <select name="timezone" defaultValue={user.timezone} className="w-full p-1.5 border rounded">
-            {TIMEZONES.map(tz => <option key={tz} value={tz}>{tz}</option>)}
+            {timezoneOptions(user.timezone).map(tz => <option key={tz} value={tz}>{tz}</option>)}
           </select>
         </div>
         <div className="flex gap-2">
@@ -79,6 +74,11 @@ export default function EditUser({ user, roles }: { user: any, roles: any[] }) {
           ))}
         </div>
       </div>
+
+      <label className="flex items-center gap-2 mb-4 cursor-pointer">
+        <input type="checkbox" name="morningCheckIn" defaultChecked={user.morningCheckIn} />
+        🌅 Предлагать утренний план в начале рабочего дня
+      </label>
 
       <div className="flex gap-2">
         <button type="submit" className="bg-blue-600 text-white px-3 py-1.5 rounded hover:bg-blue-700">Сохранить</button>

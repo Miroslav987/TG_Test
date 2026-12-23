@@ -1,7 +1,15 @@
-import { PrismaClient } from '@prisma/client';
 export * from '@prisma/client';
-export const prisma = new PrismaClient();
+export * from './absences';
+export * from './access';
 export * from './ai';
+export * from './client';
 export * from './dates';
+export * from './daySummary';
 export * from './gemini';
+export * from './labels';
+export * from './notifications';
+export * from './schedule';
+export * from './settings';
+export * from './streak';
+export * from './tasks';
 export * from './telegram';

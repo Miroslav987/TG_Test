@@ -1,17 +1,11 @@
 "use client";
 import { useState } from "react";
 import { createQuestion, updateQuestion } from "../actions/questions";
+import { toInputDateTime } from "../lib/format";
 
 type Option = { id: string; name: string };
 
-function toLocalISO(dateString?: string | Date) {
-  if (!dateString) return "";
-  const d = new Date(dateString);
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
-}
-
-export default function QuestionForm({ roles, users, question, onCancel }: { roles: Option[], users: Option[], question?: any, onCancel?: () => void }) {
+export default function QuestionForm({ roles, users, timezone, question, onCancel }: { roles: Option[], users: Option[], timezone: string, question?: any, onCancel?: () => void }) {
   const [type, setType] = useState(question?.type || "TEXT");
   // CHECK_IN больше не используем для новых вопросов
   const initialSchedule = question?.scheduleType === "CHECK_IN" ? "RECURRING" : (question?.scheduleType || "RECURRING");
@@ -75,8 +69,8 @@ export default function QuestionForm({ roles, users, question, onCancel }: { rol
 
           {scheduleType === "EXACT_TIME" && (
             <div>
-              <label className="block text-xs text-gray-500 mb-1">Дата и время (по вашему местному времени)</label>
-              <input type="datetime-local" name="exactTime" defaultValue={toLocalISO(question?.exactTime)} required className="w-full p-2 border rounded" />
+              <label className="block text-xs text-gray-500 mb-1">Дата и время (по времени компании, {timezone})</label>
+              <input type="datetime-local" name="exactTime" defaultValue={question?.exactTime ? toInputDateTime(question.exactTime, timezone) : ""} required className="w-full p-2 border rounded" />
             </div>
           )}
 

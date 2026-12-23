@@ -1,20 +1,22 @@
 import { escapeHtml, prisma } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
-import { notifyAdmins } from "../services/notify";
+import { notifyAboutAbsence } from "../services/notify";
 import {
   absenceKeyboard, formatDraft, isCancelWord, parseAbsenceWithGemini, toAbsenceData, type AbsenceDraft,
 } from "../utils/absences";
 import { confirm, deleteMessage, waitForText } from "../utils/dialog";
 import { MAX_QUESTION_LENGTH } from "../utils/text";
 
-export async function absenceConversation(conversation: MyConversation, ctx: DialogContext) {
+export async function absenceConversation(conversation: MyConversation, ctx: DialogContext, initialText?: string) {
   const user = await conversation.external((outer) => outer.user);
 
-  await ctx.reply("Напиши, когда и на сколько тебя не будет — например «завтра выходной» или «отойду с 14 до 16».\n(или напиши «отмена»)");
+  if (!initialText) await ctx.reply("Напиши, когда и на сколько тебя не будет — например «завтра выходной» или «отойду с 14 до 16».\n(или напиши «отмена»)");
 
   let draft: AbsenceDraft | undefined;
+  let nextText = initialText;
   while (!draft) {
-    const text = await waitForText(conversation, ctx, MAX_QUESTION_LENGTH);
+    const text = nextText ?? await waitForText(conversation, ctx, MAX_QUESTION_LENGTH);
+    nextText = undefined;
     if (isCancelWord(text)) {
       await ctx.reply("❌ Отменено.");
       return;
@@ -42,9 +44,9 @@ export async function absenceConversation(conversation: MyConversation, ctx: Dia
   const data = { ...toAbsenceData(draft, user.timezone), userId: user.id };
   const absenceId = await conversation.external(async () => (await prisma.absence.create({ data })).id);
 
-  await ctx.reply(`✅ Записал: ${description}. Коллеги в курсе.`, { reply_markup: absenceKeyboard(absenceId) });
-
   const reason = escapeHtml(draft.reason ?? "не указана");
-  await conversation.external(() =>
-    notifyAdmins(`🏖 <b>${escapeHtml(user.name)}</b> указал(а) отсутствие:\n${description}.\nПричина: ${reason}.`));
+  const notified = await conversation.external(() => notifyAboutAbsence(
+    user.id, `🏖 <b>${escapeHtml(user.name)}</b> указал(а) отсутствие:\n${description}.`, `Причина: ${reason}.`));
+
+  await ctx.reply(`✅ Записал: ${description}. ${notified}`.trim(), { reply_markup: absenceKeyboard(absenceId) });
 }

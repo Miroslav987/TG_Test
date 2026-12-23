@@ -64,6 +64,30 @@ model User {
   QuestionDelivery QuestionDelivery[]
   answers          Answer[]           // <-- ДОБАВЛЕНО ЭТО ПОЛЕ
   absences            Absence[]
+
+  morningCheckIn Boolean   @default(false) // Утренний план для этого человека, даже если для всех он выключен
+  lastDigestAt   DateTime? // Сводка дня руководителю
+  lastNudgeAt    DateTime? // Напоминание сдать отчёт по кнопке из сводки
+
+  managedProjects  Project[]     @relation("ProjectManagers")
+  pauses           Pause[]
+  taskEvents       TaskEvent[]
+  taskComments     TaskComment[]
+  reportedBlockers Blocker[]     @relation("BlockerReporter")
+  helpedBlockers   Blocker[]     @relation("BlockerHelper")
+  resolvedBlockers Blocker[]     @relation("BlockerResolver")
+}
+
+/// Периоды ручной паузы. `User.pausedUntil` отвечает только за текущую,
+/// а прошедшие нужны, чтобы пауза не обнуляла серию отчётов.
+model Pause {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  startedAt DateTime @default(now())
+  endsAt    DateTime
+
+  @@index([userId])
 }
 
 model Role {
@@ -80,6 +104,7 @@ model Project {
   tasksRequired Boolean  @default(true)
   createdAt      DateTime  @default(now())
   users         User[]
+  managers      User[]   @relation("ProjectManagers")
   tasks         Task[]
   reports       Report[] // <-- НОВАЯ СВЯЗЬ
 }
@@ -105,7 +130,76 @@ model Task {
   updatedAt DateTime @updatedAt
   createdById    String?    // <-- НОВОЕ ПОЛЕ
   creator        User?      @relation("CreatedTasks", fields: [createdById], references: [id]) // <-- НОВОЕ ПОЛЕ
+
+  completedAt            DateTime? // Когда выполнена. Меняется только вместе со статусом DONE
+  // Срок хранится календарной датой: полночь UTC, без привязки к поясу
+  deadlineSetAt          DateTime?
+  deadlineSoonNotifiedAt DateTime? // Напоминание накануне
+  deadlineDayNotifiedAt  DateTime? // Напоминание в день срока
+
+  events    TaskEvent[]
+  comments  TaskComment[]
+  blockers  Blocker[]
+  plannedIn CheckIn[]     @relation("PlannedTasks")
+
   @@index([assigneeId]) // <-- НОВЫЙ ИНДЕКС
+}
+
+enum TaskEventType {
+  CREATED
+  TITLE
+  STATUS
+  ASSIGNEE
+  PROJECT
+  DEADLINE
+}
+
+/// Журнал изменений. Значения хранятся текстом, каким он был в тот момент.
+model TaskEvent {
+  id        String        @id @default(uuid())
+  taskId    String
+  task      Task          @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actorId   String?
+  actor     User?         @relation(fields: [actorId], references: [id])
+  type      TaskEventType
+  oldValue  String?
+  newValue  String?
+  createdAt DateTime      @default(now())
+
+  @@index([taskId])
+  @@index([createdAt])
+}
+
+model TaskComment {
+  id        String   @id @default(uuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id])
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([taskId])
+}
+
+/// Что мешает выполнить задачу. Открытый блокер (`resolvedAt = null`) у задачи
+/// один и существует, только пока её статус BLOCKED.
+model Blocker {
+  id             String    @id @default(uuid())
+  taskId         String
+  task           Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  reason         String
+  reportedById   String?
+  reportedBy     User?     @relation("BlockerReporter", fields: [reportedById], references: [id])
+  helperId       String?
+  helper         User?     @relation("BlockerHelper", fields: [helperId], references: [id])
+  createdAt      DateTime  @default(now())
+  lastReminderAt DateTime?
+  resolvedAt     DateTime?
+  resolvedById   String?
+  resolvedBy     User?     @relation("BlockerResolver", fields: [resolvedById], references: [id])
+
+  @@index([taskId])
 }
 
 enum QuestionType {
@@ -183,6 +277,8 @@ model CheckIn {
   type      CheckInTime // MORNING / EVENING
   createdAt DateTime    @default(now())
   answers   Answer[]
+
+  plannedTasks Task[] @relation("PlannedTasks") // Задачи утреннего плана
 }
 
 model Answer {
@@ -214,4 +310,12 @@ model BotState {
   key       String   @id // "session:<chatId>" или "conversation:<chatId>"
   value     Bytes
   updatedAt DateTime @updatedAt
+}
+
+/// Настройки компании. Всегда одна строка с id = "main".
+model Settings {
+  id            String  @id @default("main")
+  timezone      String  @default("Asia/Bishkek") // Пояс, в котором сайт показывает даты
+  digestEnabled Boolean @default(true)
+  digestTime    String  @default("20:30") // HH:mm в поясе получателя
 }
