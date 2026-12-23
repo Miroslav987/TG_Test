@@ -1,8 +1,8 @@
 import { Composer, InlineKeyboard } from "grammy";
 import { formatInTimeZone } from "date-fns-tz";
 import {
-  canManageTask, isOverdue, notifyBlockerResolved, notifyTasksCompleted, ownTasksWhere, prisma, resolveBlocker, toDateStr,
-  updateTask, type Project, type Task, type TaskStatus,
+  canDeleteTask, canManageTask, isOverdue, notifyBlockerResolved, notifyTasksCompleted, ownTasksWhere, prisma, resolveBlocker, toDateStr,
+  updateTask, type Actor, type Project, type Task, type TaskStatus,
 } from "@standup/shared";
 import type { MyContext } from "../context";
 import { UNDO_WINDOW_MS } from "../services/taskCards";
@@ -17,12 +17,13 @@ const TASKS_PER_MESSAGE = 8;
 const MAX_LIST_TITLE_LENGTH = 200;
 const MAX_BUTTON_TITLE_LENGTH = 22;
 const CONTINUATION = "(продолжение)";
+const CANNOT_DELETE = { text: "Эту задачу поставил не ты. Удалить её может руководитель проекта или админ.", show_alert: true };
 
 const STATUS_ICONS: Record<TaskStatus, string> = { TODO: "⚪", IN_PROGRESS: "🔵", BLOCKED: "⛔", DONE: "✅" };
 
 type ListedTask = Task & { project: Project | null };
 
-function renderTaskList(tasks: ListedTask[], openCount: number, isContinuation: boolean, today: string) {
+function renderTaskList(actor: Actor, tasks: ListedTask[], openCount: number, isContinuation: boolean, today: string) {
   const projectName = truncate(tasks[0].project?.name ?? "Без проекта", 100);
   const lines = [`📂 ${projectName} — открыто: ${openCount}${isContinuation ? ` ${CONTINUATION}` : ""}`];
   const keyboard = new InlineKeyboard();
@@ -32,8 +33,9 @@ function renderTaskList(tasks: ListedTask[], openCount: number, isContinuation: 
     lines.push(`${number}. ${STATUS_ICONS[task.status]} ${truncate(task.title, MAX_LIST_TITLE_LENGTH)}${deadlineMark(task, today)}`);
     keyboard
       .text(`${task.status === "DONE" ? "↩️" : "✅"} ${number}. ${truncate(task.title, MAX_BUTTON_TITLE_LENGTH)}`, `tt_${task.id}`)
-      .text("✏️", `edit_task_${task.id}`)
-      .text("🗑", `delete_task_${task.id}`).row();
+      .text("✏️", `edit_task_${task.id}`);
+    if (canDeleteTask(actor, task)) keyboard.text("🗑", `delete_task_${task.id}`);
+    keyboard.row();
   });
   if (tasks.every((task) => task.status === "DONE")) lines.push("\n🎉 Всё из этого списка сделано");
   return { text: lines.join("\n"), keyboard };
@@ -64,7 +66,7 @@ export async function showMyTasks(ctx: MyContext) {
 
   for (const group of sorted) {
     for (let start = 0; start < group.length; start += TASKS_PER_MESSAGE) {
-      const { text, keyboard } = renderTaskList(group.slice(start, start + TASKS_PER_MESSAGE), group.length, start > 0, today);
+      const { text, keyboard } = renderTaskList(ctx.user, group.slice(start, start + TASKS_PER_MESSAGE), group.length, start > 0, today);
       await ctx.reply(text, { reply_markup: keyboard });
     }
   }
@@ -89,7 +91,7 @@ async function refreshTaskList(ctx: MyContext) {
   });
   const isContinuation = (message?.text ?? "").split("\n")[0].includes(CONTINUATION);
   const { text, keyboard } = renderTaskList(
-    tasks, openCount, isContinuation, toDateStr(new Date(), ctx.user.timezone));
+    ctx.user, tasks, openCount, isContinuation, toDateStr(new Date(), ctx.user.timezone));
   await ctx.editMessageText(text, { reply_markup: keyboard }).catch(() => {});
 }
 
@@ -116,8 +118,8 @@ taskActions.callbackQuery(/^delete_task_(.+)$/, async (ctx) => {
     await ctx.answerCallbackQuery("Задача уже удалена").catch(() => {});
     return;
   }
-  if (!canManageTask(ctx.user, task)) {
-    await ctx.answerCallbackQuery("Нет доступа").catch(() => {});
+  if (!canDeleteTask(ctx.user, task)) {
+    await ctx.answerCallbackQuery(CANNOT_DELETE).catch(() => {});
     return;
   }
   await ctx.answerCallbackQuery().catch(() => {});
@@ -128,8 +130,8 @@ taskActions.callbackQuery(/^delete_task_(.+)$/, async (ctx) => {
 
 taskActions.callbackQuery(/^dtc_(.+)$/, async (ctx) => {
   const task = await prisma.task.findUnique({ where: { id: ctx.match[1] } });
-  if (task && !canManageTask(ctx.user, task)) {
-    await ctx.answerCallbackQuery("Нет доступа").catch(() => {});
+  if (task && !canDeleteTask(ctx.user, task)) {
+    await ctx.answerCallbackQuery(CANNOT_DELETE).catch(() => {});
     return;
   }
   const { count } = await prisma.task.deleteMany({ where: { id: ctx.match[1] } });

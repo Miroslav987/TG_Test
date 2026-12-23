@@ -1,75 +1,66 @@
 "use server";
-import { escapeHtml, prisma, sendTelegramMessage } from "@standup/shared";
+import { notifyProjectTeam, notifyTasksHandedOver, prisma } from "@standup/shared";
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "../lib/auth";
-import { NO_TITLE, NOT_AVAILABLE, text } from "../lib/form";
+import { list, NO_TITLE, NOT_AVAILABLE, text } from "../lib/form";
+import { CHOOSE_HAND_OVER, handOver, readHandOver } from "../lib/handOver";
 
 // Состав и настройки проектов меняет только админ. Действия с задачами лежат в tasks.ts
 
 const MAX_NAME_LENGTH = 100;
 
+/** Команда из формы. Руководить проектом может только его участник. */
+async function readTeam(formData: FormData) {
+  const users = await prisma.user.findMany({ where: { id: { in: list(formData, "userIds") } }, select: { id: true } });
+  const memberIds = users.map(({ id }) => id);
+  return { memberIds, managerIds: list(formData, "managerIds").filter((id) => memberIds.includes(id)) };
+}
+
+const toIds = (ids: string[]) => ids.map((id) => ({ id }));
+
 export async function createProject(formData: FormData) {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const name = text(formData, "name", MAX_NAME_LENGTH);
   if (!name) return NO_TITLE;
-  await prisma.project.create({ data: { name } });
-  revalidatePath("/projects");
+  const team = await readTeam(formData);
+  await prisma.project.create({
+    data: { name, users: { connect: toIds(team.memberIds) }, managers: { connect: toIds(team.managerIds) } },
+  });
+  await notifyProjectTeam(name, team, admin.id);
+  revalidatePath("/", "layout");
 }
 
-export async function addUserToProject(formData: FormData) {
-  await requireAdmin();
-  const projectId = text(formData, "projectId");
-  const userId = text(formData, "userId");
-  if (!projectId || !userId) return "Выбери сотрудника.";
-
-  const project = await prisma.project.update({
-    where: { id: projectId },
-    data: { users: { connect: { id: userId } } },
+/** Сохраняет название и всю команду сразу. Пишет только тем, для кого что-то изменилось. */
+export async function updateProject(formData: FormData) {
+  const admin = await requireAdmin();
+  const id = text(formData, "projectId");
+  const name = text(formData, "name", MAX_NAME_LENGTH);
+  if (!name) return NO_TITLE;
+  const project = id && await prisma.project.findUnique({
+    where: { id }, include: { users: { select: { id: true } }, managers: { select: { id: true } } },
   });
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (user?.telegramId) {
-    await sendTelegramMessage(user.telegramId, `📂 Тебя добавили в проект «<b>${escapeHtml(project.name)}</b>»`);
-  }
-  revalidatePath("/projects");
-}
+  if (!project) return NOT_AVAILABLE;
 
-/** Руководить проектом может только его участник, поэтому вместе с участием снимаем и руководство. */
-export async function removeUserFromProject(formData: FormData) {
-  await requireAdmin();
-  const projectId = text(formData, "projectId");
-  const userId = text(formData, "userId");
-  if (!projectId || !userId) return "Выбери сотрудника.";
-  await prisma.project.update({
-    where: { id: projectId },
-    data: { users: { disconnect: { id: userId } }, managers: { disconnect: { id: userId } } },
-  });
-  revalidatePath("/projects");
-}
+  const { memberIds, managerIds } = await readTeam(formData);
+  const removedIds = project.users.map((user) => user.id).filter((userId) => !memberIds.includes(userId));
+  const tasksLeft = { projectId: project.id, assigneeId: { in: removedIds } };
+  const target = readHandOver(formData);
+  // Пока окно было открыто, уходящему могли поручить новую задачу
+  if (!target && await prisma.task.count({ where: { ...tasksLeft, status: { not: "DONE" } } })) return CHOOSE_HAND_OVER;
+  if (target?.userId && !memberIds.includes(target.userId)) return "Передать задачи можно только участнику проекта.";
 
-export async function toggleProjectManager(formData: FormData) {
-  await requireAdmin();
-  const projectId = text(formData, "projectId");
-  const userId = text(formData, "userId");
-  if (!projectId || !userId) return "Выбери сотрудника.";
-  const project = await prisma.project.findUnique({
-    where: { id: projectId },
-    include: { managers: { where: { id: userId } }, users: { where: { id: userId } } },
+  const handedOver = await prisma.$transaction(async (tx) => {
+    await tx.project.update({
+      where: { id: project.id },
+      data: { name, users: { set: toIds(memberIds) }, managers: { set: toIds(managerIds) } },
+    });
+    return handOver(tasksLeft, target, admin.id, tx);
   });
-  if (!project || project.users.length === 0) return NOT_AVAILABLE;
 
-  const appoint = project.managers.length === 0;
-  await prisma.project.update({
-    where: { id: projectId },
-    data: { managers: appoint ? { connect: { id: userId } } : { disconnect: { id: userId } } },
-  });
-  const [user] = project.users;
-  if (appoint && user.telegramId) {
-    await sendTelegramMessage(
-      user.telegramId,
-      `👔 Теперь ты руководишь проектом «<b>${escapeHtml(project.name)}</b>»: можешь назначать задачи и получать сводку дня. Открой /menu, чтобы увидеть новые кнопки.`,
-    );
-  }
-  revalidatePath("/projects");
+  const isNew = (before: { id: string }[]) => (userId: string) => !before.some((user) => user.id === userId);
+  await notifyProjectTeam(name, { memberIds: memberIds.filter(isNew(project.users)), managerIds: managerIds.filter(isNew(project.managers)) }, admin.id);
+  if (target?.userId) await notifyTasksHandedOver(handedOver, admin);
+  revalidatePath("/", "layout");
 }
 
 export async function toggleProjectStatus(formData: FormData) {

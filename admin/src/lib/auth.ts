@@ -19,8 +19,8 @@ export const getCurrentUser = cache(async () => {
 
 export type CurrentUser = NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
 
-/** Первая страница, которая доступна человеку. */
-export const homePath = (user: CurrentUser) => (user.isAdmin ? "/" : isManager(user) ? "/daily-reports" : "/my-tasks");
+/** С чего человек начинает: руководителю нужна картина дня, остальным — их задачи. */
+export const homePath = (user: CurrentUser) => (isManager(user) ? "/daily-reports" : "/my-tasks");
 
 export async function requireUser(): Promise<CurrentUser> {
   // Сессию нужно удалить, иначе страница входа вернёт обратно и получится бесконечный круг

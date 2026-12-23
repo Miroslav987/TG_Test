@@ -1,7 +1,6 @@
 import { Composer } from "grammy";
-import { escapeHtml, prisma, toDateStr, type User } from "@standup/shared";
+import { escapeHtml, notifyAboutAbsence, prisma, toDateStr, type User } from "@standup/shared";
 import type { MyContext } from "../context";
-import { notifyAboutAbsence } from "../services/notify";
 import { absenceKeyboard, formatAbsence } from "../utils/absences";
 
 export const absenceActions = new Composer<MyContext>();

@@ -44,7 +44,7 @@ const GROUPS: { title: string; access: Access[]; links: NavLink[] }[] = [
     title: "Управление",
     access: ["admin"],
     links: [
-      { href: "/", label: "Сотрудники", note: "Приглашения, график и доступ", icon: Users },
+      { href: "/users", label: "Сотрудники", note: "Приглашения, график и доступ", icon: Users },
       { href: "/questions", label: "Вопросы бота", note: "Что бот спрашивает у команды", icon: MessageCircleQuestionMark },
       { href: "/roles", label: "Роли", note: "Группы сотрудников для вопросов", icon: Tags },
       { href: "/settings", label: "Настройки", note: "Часовой пояс и сводка дня", icon: Settings },
@@ -55,8 +55,7 @@ const GROUPS: { title: string; access: Access[]; links: NavLink[] }[] = [
 /** Страницы без меню: вход на сайт и вход из Telegram. */
 const BARE_PAGES = ["/login", "/app"];
 
-const isActive = (pathname: string, href: string) =>
-  href === "/" ? pathname === "/" || pathname.startsWith("/users/") : pathname === href || pathname.startsWith(`${href}/`);
+const isActive = (pathname: string, href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
 /** Иконка раздела, а пока он загружается — индикатор. */
 function NavIcon({ icon: Icon, className }: { icon: LucideIcon; className: string }) {

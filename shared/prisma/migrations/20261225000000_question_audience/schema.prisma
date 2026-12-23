@@ -1,0 +1,339 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AbsenceType {
+  FULL_DAY
+  RANGE
+  PARTIAL_HOURS
+}
+
+enum AbsenceStatus {
+  ACTIVE
+  CANCELLED
+}
+
+model Absence {
+  id                String        @id @default(uuid())
+  userId            String
+  user              User          @relation(fields: [userId], references: [id])
+  type              AbsenceType
+  status            AbsenceStatus @default(ACTIVE) // <-- НОВОЕ ПОЛЕ
+  startDate         DateTime
+  endDate           DateTime
+  startTime         String?
+  endTime           String?
+  reason            String?
+  createdAt         DateTime      @default(now())
+  lastReconfirmedAt DateTime?     // <-- НОВОЕ ПОЛЕ
+}
+
+model User {
+  id           String   @id @default(uuid())
+  telegramId   BigInt?  @unique
+  inviteToken  String?  @unique
+  name         String
+  roles        Role[]   @relation("UserRoles")
+  timezone     String   @default("Asia/Bishkek")
+  workStart    String   @default("10:00") // HH:mm
+  workEnd      String   @default("19:00") // HH:mm
+  workDays     Int[]    @default([1, 2, 3, 4, 5]) // 1-ПН, 7-ВС
+  isActive     Boolean  @default(true)
+  isAdmin      Boolean  @default(false)
+  passwordHash String?
+  pausedUntil         DateTime? // Только ручная /pause. Отсутствия проверяются отдельно, по модели Absence
+  botBlockedAt        DateTime? // Telegram вернул 403: не пишем, пока человек сам не вернётся
+  streakCount         Int       @default(0)
+
+  // Tracking
+  lastMorningCheck    DateTime?
+  lastEveningCheck    DateTime?
+  lastEveningReminder DateTime?
+
+  projects         Project[]
+  tasks               Task[]    @relation("AssignedTasks")
+  createdTasks        Task[]    @relation("CreatedTasks")
+  checkIns         CheckIn[]
+  questions        Question[]         @relation("QuestionTargetUsers")
+  customQuestions  Question[]         @relation("UserCustomQuestions") // Устарело, см. Question.targetUserId
+  reports          Report[]
+  QuestionDelivery QuestionDelivery[]
+  answers          Answer[]           // <-- ДОБАВЛЕНО ЭТО ПОЛЕ
+  absences            Absence[]
+
+  morningCheckIn Boolean   @default(false) // Утренний план для этого человека, даже если для всех он выключен
+  lastDigestAt   DateTime? // Сводка дня руководителю
+  lastNudgeAt    DateTime? // Напоминание сдать отчёт по кнопке из сводки
+
+  managedProjects  Project[]     @relation("ProjectManagers")
+  pauses           Pause[]
+  taskEvents       TaskEvent[]
+  taskComments     TaskComment[]
+  reportedBlockers Blocker[]     @relation("BlockerReporter")
+  helpedBlockers   Blocker[]     @relation("BlockerHelper")
+  resolvedBlockers Blocker[]     @relation("BlockerResolver")
+}
+
+/// Периоды ручной паузы. `User.pausedUntil` отвечает только за текущую,
+/// а прошедшие нужны, чтобы пауза не обнуляла серию отчётов.
+model Pause {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  startedAt DateTime @default(now())
+  endsAt    DateTime
+
+  @@index([userId])
+}
+
+model Role {
+  id        String     @id @default(uuid())
+  name      String     @unique // developer, sales, etc.
+  users     User[]     @relation("UserRoles")
+  questions Question[] @relation("QuestionTargetRoles")
+
+  oldQuestions Question[] @relation("RoleQuestions") // Устарело, см. Question.targetRoleId
+}
+
+model Project {
+  id            String   @id @default(uuid())
+  name          String
+  isActive      Boolean  @default(true)
+  tasksRequired Boolean  @default(true)
+  createdAt      DateTime  @default(now())
+  users         User[]
+  managers      User[]   @relation("ProjectManagers")
+  tasks         Task[]
+  reports       Report[] // <-- НОВАЯ СВЯЗЬ
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+  BLOCKED
+}
+
+model Task {
+  id             String     @id @default(uuid())
+  title          String
+  projectId      String?    // <-- ТЕПЕРЬ ОПЦИОНАЛЬНО
+  project        Project?   @relation(fields: [projectId], references: [id]) // <-- ТЕПЕРЬ ОПЦИОНАЛЬНО
+  assigneeId     String?
+  assignee       User?      @relation("AssignedTasks", fields: [assigneeId], references: [id])
+  status         TaskStatus @default(TODO)
+  deadline       DateTime?
+  acknowledgedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  createdById    String?    // <-- НОВОЕ ПОЛЕ
+  creator        User?      @relation("CreatedTasks", fields: [createdById], references: [id]) // <-- НОВОЕ ПОЛЕ
+
+  completedAt            DateTime? // Когда выполнена. Меняется только вместе со статусом DONE
+  // Срок хранится календарной датой: полночь UTC, без привязки к поясу
+  deadlineSetAt          DateTime?
+  deadlineSoonNotifiedAt DateTime? // Напоминание накануне
+  deadlineDayNotifiedAt  DateTime? // Напоминание в день срока
+
+  events    TaskEvent[]
+  comments  TaskComment[]
+  blockers  Blocker[]
+  plannedIn CheckIn[]     @relation("PlannedTasks")
+
+  @@index([assigneeId]) // <-- НОВЫЙ ИНДЕКС
+}
+
+enum TaskEventType {
+  CREATED
+  TITLE
+  STATUS
+  ASSIGNEE
+  PROJECT
+  DEADLINE
+}
+
+/// Журнал изменений. Значения хранятся текстом, каким он был в тот момент.
+model TaskEvent {
+  id        String        @id @default(uuid())
+  taskId    String
+  task      Task          @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actorId   String?
+  actor     User?         @relation(fields: [actorId], references: [id])
+  type      TaskEventType
+  oldValue  String?
+  newValue  String?
+  createdAt DateTime      @default(now())
+
+  @@index([taskId])
+  @@index([createdAt])
+}
+
+model TaskComment {
+  id        String   @id @default(uuid())
+  taskId    String
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  authorId  String?
+  author    User?    @relation(fields: [authorId], references: [id])
+  text      String
+  createdAt DateTime @default(now())
+
+  @@index([taskId])
+}
+
+/// Что мешает выполнить задачу. Открытый блокер (`resolvedAt = null`) у задачи
+/// один и существует, только пока её статус BLOCKED.
+model Blocker {
+  id             String    @id @default(uuid())
+  taskId         String
+  task           Task      @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  reason         String
+  reportedById   String?
+  reportedBy     User?     @relation("BlockerReporter", fields: [reportedById], references: [id])
+  helperId       String?
+  helper         User?     @relation("BlockerHelper", fields: [helperId], references: [id])
+  createdAt      DateTime  @default(now())
+  lastReminderAt DateTime?
+  resolvedAt     DateTime?
+  resolvedById   String?
+  resolvedBy     User?     @relation("BlockerResolver", fields: [resolvedById], references: [id])
+
+  @@index([taskId])
+}
+
+enum QuestionType {
+  TEXT
+  NUMBER
+  TIME
+  YES_NO
+  SELECT
+  MULTI_SELECT
+}
+
+enum CheckInTime {
+  MORNING
+  EVENING
+  BOTH
+  CUSTOM
+}
+
+enum QuestionScheduleType {
+  CHECK_IN
+  EXACT_TIME
+  RECURRING
+}
+
+enum RecurrenceInterval {
+  DAILY
+  WEEKLY
+}
+
+/// Кому бот задаёт вопрос.
+enum QuestionAudience {
+  ALL
+  ROLES
+  USERS
+}
+
+model Question {
+  id          String       @id @default(uuid())
+  text        String
+  type        QuestionType
+  options     String[] // Для типа SELECT
+  checkInTime CheckInTime? // <-- Добавьте '?'
+  isActive    Boolean      @default(true) // Остановленный вопрос бот не задаёт, но ответы на него сохраняются
+  includeInReport Boolean      @default(true)
+  remindUntilAnswered Boolean      @default(false)
+
+  createdAt           DateTime     @default(now())
+
+  // Хранится отдельно от списков: если удалить последнюю роль, вопрос не станет общим
+  audience    QuestionAudience @default(ALL)
+  targetRoles Role[]           @relation("QuestionTargetRoles")
+  targetUsers User[]           @relation("QuestionTargetUsers")
+
+  // Устарели, код их не читает. Остаются, чтобы прежняя версия бота работала во время
+  // обновления; удалить следующей миграцией
+  isRequired   Boolean @default(true)
+  targetRoleId String?
+  targetRole   Role?   @relation("RoleQuestions", fields: [targetRoleId], references: [id])
+  targetUserId String?
+  targetUser   User?   @relation("UserCustomQuestions", fields: [targetUserId], references: [id])
+
+  answers Answer[]
+
+  scheduleType       QuestionScheduleType @default(CHECK_IN)
+  exactTime          DateTime?
+  recurrenceInterval RecurrenceInterval?
+  recurrenceTime     String? // "HH:mm"
+  recurrenceDay      Int? // 1-7 (для еженедельных)
+
+  deliveries QuestionDelivery[]
+}
+
+model QuestionDelivery {
+  id         String   @id @default(uuid())
+  questionId String
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+  lastReminderAt DateTime?
+  reminderCount  Int      @default(0)
+
+  @@index([questionId, userId])
+}
+
+model CheckIn {
+  id        String      @id @default(uuid())
+  userId    String
+  user      User        @relation(fields: [userId], references: [id])
+  type      CheckInTime // MORNING / EVENING
+  createdAt DateTime    @default(now())
+  answers   Answer[]
+
+  plannedTasks Task[] @relation("PlannedTasks") // Задачи утреннего плана
+}
+
+model Answer {
+  id         String    @id @default(uuid())
+  checkInId  String?  // <-- ОПЦИОНАЛЬНО
+  checkIn    CheckIn? @relation(fields: [checkInId], references: [id]) // <-- ОПЦИОНАЛЬНО
+
+  userId     String?  // <-- НОВОЕ ПОЛЕ (Прямая привязка к юзеру)
+  user       User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  questionId String?
+  question   Question? @relation(fields: [questionId], references: [id])
+  value      String // Храним ответ как строку (для YES_NO - "yes"/"no", для массива - JSON.stringify)
+  createdAt  DateTime @default(now())
+}
+
+model Report {
+  id        String   @id @default(uuid())
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id])
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  content   String   @db.Text
+  createdAt DateTime @default(now())
+}
+
+// Сессии и незаконченные диалоги бота, чтобы они переживали перезапуск
+model BotState {
+  key       String   @id // "session:<chatId>" или "conversation:<chatId>"
+  value     Bytes
+  updatedAt DateTime @updatedAt
+}
+
+/// Настройки компании. Всегда одна строка с id = "main".
+model Settings {
+  id            String  @id @default("main")
+  timezone      String  @default("Asia/Bishkek") // Пояс, в котором сайт показывает даты
+  digestEnabled Boolean @default(true)
+  digestTime    String  @default("20:30") // HH:mm в поясе получателя
+}

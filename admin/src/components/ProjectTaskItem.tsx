@@ -1,31 +1,25 @@
 "use client";
 import Link from "next/link";
 import type { Task } from "@standup/shared";
-import { deadlineToStr } from "@standup/shared/dates";
-import { Check, Hourglass, Pencil } from "lucide-react";
-import { deleteTask, updateTask } from "../actions/tasks";
+import { Check, Hourglass } from "lucide-react";
+import { deleteTask } from "../actions/tasks";
 import { formatDateTime } from "../lib/format";
 import type { PersonOption } from "../lib/people";
-import ActionForm, { SubmitButton } from "./ActionForm";
+import type { TaskProject } from "../lib/projects";
 import ConfirmButton from "./ConfirmButton";
 import DeadlineBadge from "./DeadlineBadge";
-import DialogButton from "./Dialog";
-import { PersonOptions } from "./PersonOptions";
 import StatusSelect from "./StatusSelect";
-import { Field } from "./ui";
+import { EditTaskButton } from "./TaskForm";
 
-export default function ProjectTaskItem({ task, members, helpers, today, timezone }: {
-  task: Task & { assignee: { id: string; name: string } | null };
-  members: PersonOption[];
+export default function ProjectTaskItem({ task, projects, helpers, today, timezone }: {
+  task: Task & { project: { name: string } | null; assignee: { id: string; name: string } | null };
+  projects: TaskProject[];
   helpers: PersonOption[];
   today: string;
   timezone: string;
 }) {
-  // Исполнителя могли убрать из проекта: оставляем его в списке, чтобы правка не сбросила его молча
-  const isFormerMember = task.assignee && !members.some(({ id }) => id === task.assigneeId);
   // Поставил задачу себе сам: подтверждать нечего
   const needsConfirmation = task.assignee && task.assigneeId !== task.createdById && task.status !== "DONE";
-  const field = (name: string) => `${name}-${task.id}`;
 
   return (
     <li className="py-3.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
@@ -41,26 +35,7 @@ export default function ProjectTaskItem({ task, members, helpers, today, timezon
       </div>
       <div className="flex items-center gap-2">
         <StatusSelect taskId={task.id} title={task.title} currentStatus={task.status} helpers={helpers} />
-        <DialogButton label="Изменить" icon={<Pencil />} className="btn btn-small btn-secondary" title="Изменить задачу">
-          <ActionForm action={updateTask} success="Задача сохранена" className="space-y-4">
-            <input type="hidden" name="taskId" value={task.id} />
-            <Field label="Название" htmlFor={field("title")}>
-              <input id={field("title")} name="title" defaultValue={task.title} required maxLength={300} className="field" />
-            </Field>
-            <div className="grid sm:grid-cols-2 gap-4">
-              <Field label="Исполнитель" htmlFor={field("assignee")} note="Новому исполнителю бот пришлёт сообщение.">
-                <select id={field("assignee")} name="assigneeId" defaultValue={task.assigneeId ?? ""} className="field">
-                  <option value="">Без исполнителя</option>
-                  {isFormerMember && <option value={task.assignee!.id}>{task.assignee!.name} (не в проекте)</option>}
-                  <PersonOptions people={members} />
-                </select>
-              </Field>
-              <Field label="Срок" htmlFor={field("deadline")}>
-                <input id={field("deadline")} type="date" name="deadline" defaultValue={task.deadline ? deadlineToStr(task.deadline) : ""} className="field" />
-              </Field>
-            </div>
-            <SubmitButton>Сохранить</SubmitButton>
-          </ActionForm>
+        <EditTaskButton task={task} projects={projects}>
           <div className="mt-6 pt-4 border-t">
             <ConfirmButton
               action={deleteTask}
@@ -71,7 +46,7 @@ export default function ProjectTaskItem({ task, members, helpers, today, timezon
               success="Задача удалена"
             />
           </div>
-        </DialogButton>
+        </EditTaskButton>
       </div>
     </li>
   );

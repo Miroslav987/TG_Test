@@ -1,10 +1,10 @@
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import {
   isWorkDay, isWorkingTime, minutesInTz, normalizeTime, partialAbsenceMs, startOfDayInTz, toDateStr, toMinutes,
-  type Absence, type Question, type User, type WorkSchedule,
+  type Absence, type Question, type WorkSchedule,
 } from "@standup/shared";
 
-export { findCurrentAbsence, isWorkDay, isWorkingTime, normalizeTime } from "@standup/shared";
+export { findCurrentAbsence, isWorkDay, isWorkingTime, normalizeTime, questionAppliesTo } from "@standup/shared";
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -62,9 +62,4 @@ export function getDueSince(question: Question, timezone: string, now: Date, abs
   }
 
   return null;
-}
-
-export function questionAppliesTo(question: Question, user: User & { roles: { id: string }[] }): boolean {
-  if (!question.targetUserId && !question.targetRoleId) return true;
-  return question.targetUserId === user.id || user.roles.some((role) => role.id === question.targetRoleId);
 }

@@ -3,15 +3,22 @@ import {
   calendarUsersWhere, findAbsenceOn, findPartialAbsencesOn, formatDateStr, formatDraft, fromDateStr, getSettings, isDateStr, isoDayOf, prisma,
   safeTimezone, shiftDateStr, toDateStr, toDraft,
 } from "@standup/shared";
-import { ChevronLeft, ChevronRight, Palmtree } from "lucide-react";
+import { ChevronLeft, ChevronRight, Palmtree, Pencil } from "lucide-react";
+import { cancelAbsence } from "../../actions/absences";
+import AbsenceForm from "../../components/AbsenceForm";
+import ConfirmButton from "../../components/ConfirmButton";
+import DialogButton from "../../components/Dialog";
+import SearchList from "../../components/SearchList";
 import { PageHeader, Tabs } from "../../components/ui";
 import { requireUser } from "../../lib/auth";
 import { DAY_NAMES } from "../../lib/format";
+import { listPeople } from "../../lib/people";
 
 export const metadata = { title: "Календарь отсутствий" };
 
 const HELP = [
-  { title: "Как отметить своё отсутствие", text: "Напиши боту: «завтра выходной» или «в пятницу уйду в 15:00». Подойдёт и команда /absence. Изменить или отменить можно кнопкой «Мои отсутствия»." },
+  { title: "Как отметить своё отсутствие", text: "Нажми «Отметить отсутствие» или напиши боту: «завтра выходной», «в пятницу уйду в 15:00». Изменить или удалить можно под календарём." },
+  { title: "Общий выходной", text: "Администратор может отметить сразу нескольких или всех. Каждый получит сообщение, и бот не будет ждать от людей отчёт в эти дни." },
   { title: "Кого здесь видно", text: "Тебя и коллег по общим проектам. Администратор видит всех." },
   { title: "Кто видит причину", text: "Только сам человек и администраторы: наведи мышь на отмеченный день. Остальные видят лишь даты." },
 ];
@@ -39,20 +46,33 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
   const days: string[] = [];
   for (let day = first; day <= last; day = shiftDateStr(day, 1)) days.push(day);
 
-  const people = await prisma.user.findMany({
-    where: { isActive: true, ...calendarUsersWhere(user) },
-    include: {
-      // Запас в сутки: границы отсутствия считаются в поясе сотрудника
-      absences: { where: { status: "ACTIVE", endDate: { gte: fromDateStr(shiftDateStr(first, -1), settings.timezone) } } },
-    },
-    orderBy: { name: "asc" },
-  });
+  const [people, options] = await Promise.all([
+    prisma.user.findMany({
+      where: { isActive: true, ...calendarUsersWhere(user) },
+      include: {
+        // Запас в сутки: границы отсутствия считаются в поясе сотрудника
+        absences: { where: { status: "ACTIVE", endDate: { gte: fromDateStr(shiftDateStr(first < today ? first : today, -1), settings.timezone) } } },
+      },
+      orderBy: { name: "asc" },
+    }),
+    user.isAdmin ? listPeople() : undefined,
+  ]);
+  // Свои отсутствия, а администратору все: за показанный период и те, что ещё впереди
+  const editable = people
+    .filter((person) => user.isAdmin || person.id === user.id)
+    .flatMap((person) => person.absences.map((absence) => ({ id: absence.id, name: person.name, ...toDraft(absence, safeTimezone(person.timezone)) })))
+    .filter(({ startDate, endDate }) => endDate >= today || (startDate <= last && endDate >= first))
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
   const link = (nextView: string, nextDate: string) => `/calendar?view=${nextView}&date=${nextDate}`;
 
   return (
     <>
-      <PageHeader title="Календарь отсутствий" description="Кто из коллег и когда не работает. Проверь его, прежде чем назначить встречу или срок." help={HELP} />
+      <PageHeader title="Календарь отсутствий" description="Кто из коллег и когда не работает. Проверь его, прежде чем назначить встречу или срок." help={HELP}>
+        <DialogButton label="Отметить отсутствие" icon={<Palmtree />} className="btn btn-primary" title="Отметить отсутствие">
+          <AbsenceForm today={today} people={options} />
+        </DialogButton>
+      </PageHeader>
       <div className="flex flex-wrap items-center gap-3 mb-4">
         <Tabs
           label="Период"
@@ -116,6 +136,42 @@ export default async function CalendarPage({ searchParams }: { searchParams: Pro
           </tbody>
         </table>
       </div>
+
+      {editable.length > 0 && (
+        <section className="mt-10">
+          <h2 className="mb-3 text-lg font-semibold">{user.isAdmin ? "Отсутствия сотрудников" : "Мои отсутствия"}</h2>
+          <SearchList
+            label="Найти по имени"
+            emptyText="Ничего не нашлось."
+            items={editable.map(({ name, ...absence }) => ({
+              key: absence.id,
+              text: name,
+              row: (
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+                  <div className="min-w-0 basis-60 grow">
+                    <div className="font-medium break-words">{user.isAdmin ? name : formatDraft(absence)}</div>
+                    <div className="text-sm text-muted break-words">
+                      {[user.isAdmin && formatDraft(absence), absence.reason].filter(Boolean).join(" · ") || "Причина не указана"}
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <DialogButton label="Изменить" icon={<Pencil />} className="btn btn-small btn-secondary" title="Изменить отсутствие" description={user.isAdmin ? name : undefined}>
+                      <AbsenceForm today={today} people={options} absence={absence} />
+                    </DialogButton>
+                    <ConfirmButton
+                      action={cancelAbsence}
+                      fields={{ absenceId: absence.id }}
+                      title="Удалить отсутствие?"
+                      text={`${user.isAdmin ? `${name}: ` : ""}${formatDraft(absence)}. Бот снова будет писать в эти дни.`}
+                      success="Отсутствие удалено"
+                    />
+                  </div>
+                </div>
+              ),
+            }))}
+          />
+        </section>
+      )}
     </>
   );
 }

@@ -18,7 +18,7 @@ async function tick(local: string) {
   return telegram.calls.map((call) => ({ to: BigInt(call.payload.chat_id), text: call.payload.text as string }));
 }
 
-const createQuestion = (data: Partial<Prisma.QuestionUncheckedCreateInput> = {}) =>
+const createQuestion = (data: Partial<Prisma.QuestionCreateInput> = {}) =>
   prisma.question.create({
     data: {
       text: "Статус по user_id?", type: "TEXT", scheduleType: "RECURRING", recurrenceInterval: "DAILY",
@@ -60,6 +60,32 @@ describe("планировщик", { skip }, () => {
     assert.equal((await tick("2026-12-22T11:01")).length, 1);
     assert.equal((await tick("2026-12-22T11:02")).length, 0);
     assert.equal((await tick("2026-12-23T11:00")).length, 1);
+  });
+
+  it("вопрос получают только люди с выбранными ролями или выбранные люди", async () => {
+    const [design, sales, dev] = await Promise.all(["Дизайн", "Продажи", "Разработка"].map((name) => prisma.role.create({ data: { name } })));
+    const withRole = (id: string) => createUser({ roles: { connect: { id } } });
+    const [designer, seller, developer] = [await withRole(design.id), await withRole(sales.id), await withRole(dev.id)];
+    const ids = (sent: { to: bigint }[]) => sent.map(({ to }) => to).sort();
+
+    const byRole = await createQuestion({ audience: "ROLES", targetRoles: { connect: [{ id: design.id }, { id: sales.id }] } });
+    assert.deepEqual(ids(await tick("2026-12-22T11:00")), [designer.telegramId, seller.telegramId]);
+    // Без ролей вопрос не должен стать общим
+    await prisma.role.deleteMany({ where: { id: { in: [design.id, sales.id] } } });
+    assert.deepEqual(await tick("2026-12-23T11:00"), []);
+
+    await prisma.question.delete({ where: { id: byRole.id } });
+    await createQuestion({ audience: "USERS", targetUsers: { connect: [{ id: seller.id }, { id: developer.id }] } });
+    assert.deepEqual(ids(await tick("2026-12-24T11:00")), [seller.telegramId, developer.telegramId]);
+  });
+
+  it("остановленный вопрос не приходит и не напоминает о себе", async () => {
+    await createUser();
+    const { id } = await createQuestion({ remindUntilAnswered: true });
+    assert.equal((await tick("2026-12-22T11:00")).length, 1);
+    await prisma.question.update({ where: { id }, data: { isActive: false } });
+    assert.deepEqual(await tick("2026-12-22T14:30"), []);
+    assert.deepEqual(await tick("2026-12-23T11:00"), []);
   });
 
   it("сбой одного вопроса не мешает другому", async () => {

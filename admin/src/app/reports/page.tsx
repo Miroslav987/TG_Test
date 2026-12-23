@@ -2,6 +2,7 @@ import { formatDateStr, getSettings, isDateStr, prisma, visibleProjectsWhere } f
 import { FileText, Sparkles } from "lucide-react";
 import { generateAndSaveEmployeeReport, generateAndSaveReport } from "../../actions/reports";
 import ActionForm, { SubmitButton } from "../../components/ActionForm";
+import CopyButton from "../../components/CopyButton";
 import FilterForm from "../../components/FilterForm";
 import Hint from "../../components/Hint";
 import ReportText from "../../components/ReportText";
@@ -120,7 +121,10 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
                   <span className="ml-auto text-sm font-normal text-muted group-open:hidden">Открыть</span>
                   <span className="ml-auto text-sm font-normal text-muted hidden group-open:inline">Свернуть</span>
                 </summary>
-                <div className="border-t p-5"><ReportText text={report.content} /></div>
+                <div className="border-t p-5">
+                  <ReportText text={report.content} />
+                  <div className="mt-5"><CopyButton text={report.content} label="Скопировать отчёт" success="Отчёт скопирован" className="btn btn-small btn-secondary" /></div>
+                </div>
               </details>
             ))}
           </div>

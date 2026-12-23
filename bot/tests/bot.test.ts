@@ -1,7 +1,7 @@
 import { Chat, clearDatabase, createUser, FakeTelegram, gemini, prepareDatabase, skip, texts } from "./support/harness";
 import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
-import { prisma, shiftDateStr, toDateStr, fromDateStr } from "@standup/shared";
+import { audienceInclude, prisma, shiftDateStr, toDateStr, fromDateStr } from "@standup/shared";
 
 const TZ = "Asia/Bishkek";
 const telegram = new FakeTelegram();
@@ -183,12 +183,30 @@ describe("бот", { skip }, () => {
       assert.match(texts(await chat.send("в 9 утра")), /Не понял время/);
       await chat.send("9:00");
       await chat.click("Всем");
-      await chat.click("Да");
       await chat.click("Нет");
       assert.match(texts(await chat.click("Да")), /Вопрос создан/);
       const question = await prisma.question.findFirstOrThrow();
       assert.deepEqual([question.recurrenceTime, question.options], ["09:00", ["Хорошо", "Плохо"]]);
-      assert.deepEqual([question.isRequired, question.remindUntilAnswered, question.includeInReport], [true, false, true]);
+      assert.deepEqual([question.audience, question.remindUntilAnswered, question.includeInReport], ["ALL", false, true]);
+    });
+
+    it("вопрос можно адресовать сразу нескольким ролям", async () => {
+      await prisma.role.createMany({ data: ["Дизайнер", "Продажи", "Разработчик"].map((name) => ({ name })) });
+      const chat = chatOf(await createUser({ isAdmin: true }));
+      await chat.send("/newquestion");
+      await chat.send("Что блокирует?");
+      await chat.click("Текст");
+      await chat.click("Сейчас");
+      await chat.click("По ролям");
+      assert.match(texts(await chat.click("Готово")), /хотя бы один/);
+      await chat.click("Дизайнер");
+      await chat.click("Разработчик");
+      await chat.click("Готово");
+      await chat.click("Да");
+      assert.match(texts(await chat.click("Да")), /Вопрос создан/);
+      const question = await prisma.question.findFirstOrThrow({ include: audienceInclude });
+      assert.equal(question.audience, "ROLES");
+      assert.deepEqual(question.targetRoles.map(({ name }) => name), ["Дизайнер", "Разработчик"]);
     });
   });
 
@@ -342,7 +360,7 @@ describe("бот", { skip }, () => {
 
     it("список задач: закрытие, возврат и удаление с подтверждением", async () => {
       const user = await createUser();
-      await prisma.task.createMany({ data: Array.from({ length: 10 }, (_, i) => ({ title: `<${i}>_`.repeat(200), assigneeId: user.id })) });
+      await prisma.task.createMany({ data: Array.from({ length: 10 }, (_, i) => ({ title: `<${i}>_`.repeat(200), assigneeId: user.id, createdById: user.id })) });
       const chat = chatOf(user);
       const lists = await chat.send("/mytasks");
       assert.equal(lists.length, 2);
@@ -363,8 +381,30 @@ describe("бот", { skip }, () => {
       const owner = await createUser();
       const task = await prisma.task.create({ data: { title: "Чужая", assigneeId: owner.id } });
       const chat = chatOf(await createUser());
-      for (const button of ["tt", "dtc"]) assert.match(texts(await chat.press(`${button}_${task.id}`)), /Нет доступа/);
+      assert.match(texts(await chat.press(`tt_${task.id}`)), /Нет доступа/);
+      for (const button of ["delete_task", "dtc"]) assert.match(texts(await chat.press(`${button}_${task.id}`)), /поставил не ты/);
       assert.equal(await prisma.task.count({ where: { status: "TODO" } }), 1);
+    });
+
+    it("задачу от руководителя исполнитель закрывает, но не удаляет, а руководитель удаляет", async () => {
+      const [lead, worker] = [await createUser(), await createUser()];
+      const project = await prisma.project.create({
+        data: { name: "Сайт", users: { connect: [{ id: lead.id }, { id: worker.id }] }, managers: { connect: { id: lead.id } } },
+      });
+      const task = await prisma.task.create({
+        data: { title: "Поручение", projectId: project.id, assigneeId: worker.id, createdById: lead.id },
+      });
+      const chat = chatOf(worker);
+      const list = JSON.stringify(await chat.send("/mytasks"));
+      assert.match(list, new RegExp(`edit_task_${task.id}`));
+      assert.doesNotMatch(list, /delete_task_/);
+
+      for (const button of ["delete_task", "dtc"]) assert.match(texts(await chat.press(`${button}_${task.id}`)), /поставил не ты/);
+      await chat.press(`tt_${task.id}`);
+      assert.equal(await prisma.task.count({ where: { status: "DONE" } }), 1);
+
+      await chatOf(lead).press(`dtc_${task.id}`);
+      assert.equal(await prisma.task.count(), 0);
     });
 
     it("отмена не оставляет проект и пустой чек-ин", async () => {

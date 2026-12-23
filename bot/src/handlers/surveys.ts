@@ -1,7 +1,7 @@
 import { Composer } from "grammy";
-import { isManager, toDateStr } from "@standup/shared";
+import { isManager, nudgeMissing, toDateStr } from "@standup/shared";
 import type { MyContext } from "../context";
-import { buildDigest, nudgeMissing, sendDigest } from "../services/digest";
+import { buildDigest, sendDigest } from "../services/digest";
 
 /** Чек-ины, опросы и отчёты: кнопки из рассылок планировщика и команды администратора. */
 export const surveyHandlers = new Composer<MyContext>();
@@ -51,7 +51,7 @@ surveyHandlers.callbackQuery(/^nudge_(\d{4}-\d{2}-\d{2})$/, async (ctx) => {
   // Рассылка может занять время, а Telegram ждёт ответа на нажатие недолго
   await ctx.answerCallbackQuery("Отправляю...").catch(() => {});
   await ctx.editMessageReplyMarkup().catch(() => {});
-  const sent = await nudgeMissing(ctx.api, ctx.user, now);
+  const sent = await nudgeMissing(ctx.user, now);
   await ctx.reply(sent > 0
     ? `🔔 Напомнил об отчёте. Отправлено сообщений: ${sent}.`
     : "Напоминать некому: отчёты уже сданы или сегодня этим людям уже напоминали.");

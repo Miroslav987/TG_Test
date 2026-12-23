@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import {
-  canManageTask, canViewTask, formatDateStr, isDateStr, managesProject, prisma, safeTimezone, STATUS_LABELS, toDateStr,
+  canDeleteTask, canManageTask, canViewTask, formatDateStr, isDateStr, prisma, safeTimezone, STATUS_LABELS, toDateStr,
   type TaskEvent, type TaskStatus,
 } from "@standup/shared";
 import { Check, ChevronDown, History, Send } from "lucide-react";
@@ -10,10 +10,12 @@ import ConfirmButton from "../../../components/ConfirmButton";
 import DeadlineBadge from "../../../components/DeadlineBadge";
 import Hint from "../../../components/Hint";
 import StatusSelect from "../../../components/StatusSelect";
+import { EditTaskButton, type EditableTask } from "../../../components/TaskForm";
 import { Avatar, BackLink } from "../../../components/ui";
 import { requireUser } from "../../../lib/auth";
 import { formatDateTime } from "../../../lib/format";
 import { listPeople } from "../../../lib/people";
+import { listTaskProjects } from "../../../lib/projects";
 import { STATUS_COLORS } from "../../../lib/status";
 
 export const metadata = { title: "Задача" };
@@ -51,7 +53,7 @@ export default async function TaskPage({ params }: { params: Promise<{ id: strin
 
   const canManage = canManageTask(user, task);
   const timezone = safeTimezone(user.timezone);
-  const people = canManage ? await listPeople({ id: { not: user.id } }) : [];
+  const [people, projects] = canManage ? await Promise.all([listPeople({ id: { not: user.id } }), listTaskProjects(user)]) : [[], []];
 
   return (
     <div className="max-w-4xl">
@@ -59,7 +61,12 @@ export default async function TaskPage({ params }: { params: Promise<{ id: strin
       <header className="flex flex-wrap items-start justify-between gap-4 mb-6">
         <h1 className="text-2xl font-semibold leading-tight tracking-tight min-w-0 max-w-2xl break-words">{task.title}</h1>
         {canManage
-          ? <StatusSelect taskId={task.id} title={task.title} currentStatus={task.status} helpers={people} />
+          ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusSelect taskId={task.id} title={task.title} currentStatus={task.status} helpers={people} />
+              <EditTaskButton task={pickEditable(task)} projects={projects} />
+            </div>
+          )
           : (
             <span className="flex items-center gap-2">
               <span className={`badge ${STATUS_COLORS[task.status]}`}>{STATUS_LABELS[task.status]}</span>
@@ -148,7 +155,7 @@ export default async function TaskPage({ params }: { params: Promise<{ id: strin
           </ul>
         </details>
 
-        {canManage && managesProject(user, task.projectId) && (
+        {canDeleteTask(user, task) && (
           <ConfirmButton
             action={deleteTask}
             fields={{ taskId: task.id, leave: "true" }}
@@ -162,6 +169,11 @@ export default async function TaskPage({ params }: { params: Promise<{ id: strin
     </div>
   );
 }
+
+/** Только поля формы: остальные данные исполнителя и автора в браузер не отдаём. */
+const pickEditable = ({ id, title, projectId, project, assigneeId, assignee, deadline }: EditableTask) => ({
+  id, title, projectId, project: project && { name: project.name }, assigneeId, assignee: assignee && { name: assignee.name }, deadline,
+});
 
 function Detail({ label, children }: { label: string; children: React.ReactNode }) {
   return (

@@ -1,8 +1,8 @@
 import { InlineKeyboard, type Api } from "grammy";
 import {
-  actorInclude, blockerKeyboard, deadlineToStr, escapeHtml, getSettings, isManager, isPartiallyAbsent, isReachable,
+  actorInclude, audienceInclude, blockerKeyboard, deadlineToStr, escapeHtml, getSettings, isManager, isPartiallyAbsent, isReachable,
   nextWorkingDate, normalizeTime, prisma, startOfDayInTz, toDateStr,
-  type Absence, type Prisma, type Question, type Settings, type Task, type User,
+  type Absence, type Prisma, type Question, type Settings, type Task, type User, type WithAudience,
 } from "@standup/shared";
 import { getMainMenuKeyboard } from "./menu";
 import { buildDigest, sendDigest } from "./services/digest";
@@ -34,7 +34,7 @@ type OpenBlocker = Prisma.BlockerGetPayload<{ include: typeof blockerInclude }>;
 
 /** Данные, общие для всех сотрудников в одном проходе. */
 interface TickData {
-  questions: Question[];
+  questions: (Question & WithAudience)[];
   tasksWithDeadline: Task[];
   blockers: OpenBlocker[];
   settings: Settings;
@@ -335,7 +335,9 @@ export async function runSchedulerTick(api: Api, now = new Date()): Promise<void
       where: { isActive: true, telegramId: { not: null }, botBlockedAt: null },
       include: userInclude,
     }),
-    prisma.question.findMany({ where: { scheduleType: { in: ["EXACT_TIME", "RECURRING"] } } }),
+    prisma.question.findMany({
+      where: { isActive: true, scheduleType: { in: ["EXACT_TIME", "RECURRING"] } }, include: audienceInclude,
+    }),
     prisma.task.findMany({
       where: {
         status: { not: "DONE" },

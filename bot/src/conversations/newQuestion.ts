@@ -1,8 +1,8 @@
 import { InlineKeyboard } from "grammy";
 import { formatInTimeZone } from "date-fns-tz";
-import { prisma, type Prisma, type QuestionType } from "@standup/shared";
+import { prisma, type Prisma, type QuestionAudience, type QuestionType } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
-import { askButtons, pickOne, waitForText } from "../utils/dialog";
+import { askButtons, pickMany, waitForText, type PickItem } from "../utils/dialog";
 import { normalizeTime } from "../utils/schedule";
 import { MAX_QUESTION_LENGTH } from "../utils/text";
 
@@ -66,31 +66,34 @@ export async function newQuestionConversation(conversation: MyConversation, ctx:
     };
   }
 
-  const target = await ask("Кому адресовать?", new InlineKeyboard()
-    .text("Всем", "GENERAL").text("По роли", "ROLE").text("Одному человеку", "USER"));
-  if (!target) return;
+  const audience = await ask("Кому адресовать?", new InlineKeyboard()
+    .text("Всем", "ALL").text("По ролям", "ROLES").text("Выбрать людей", "USERS")) as QuestionAudience | null;
+  if (!audience) return;
 
-  let targetRoleId: string | null = null;
-  let targetUserId: string | null = null;
-  if (target === "ROLE") {
-    const roles = await conversation.external(() => prisma.role.findMany({ orderBy: { name: "asc" } }));
-    const picked = await pickOne(conversation, ctx, {
-      prompt: "Выберите роль:", items: roles.map(({ id, name }) => ({ id, label: name })),
+  const isByRole = audience === "ROLES";
+  let targets: PickItem[] = [];
+  if (audience !== "ALL") {
+    const items = await conversation.external(async () => {
+      const found = isByRole
+        ? await prisma.role.findMany({ select: { id: true, name: true }, orderBy: { name: "asc" } })
+        : await prisma.user.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: "asc" } });
+      return found.map(({ id, name }) => ({ id, label: name }));
     });
-    if (!picked) return;
-    targetRoleId = picked.id;
-  } else if (target === "USER") {
-    const users = await conversation.external(() =>
-      prisma.user.findMany({ where: { isActive: true }, orderBy: { name: "asc" } }));
-    const picked = await pickOne(conversation, ctx, {
-      prompt: "Выберите сотрудника:", items: users.map(({ id, name }) => ({ id, label: name })),
-    });
-    if (!picked) return;
-    targetUserId = picked.id;
+    if (items.length === 0) {
+      await ctx.reply(isByRole ? "Ролей пока нет. Их создают на сайте в разделе «Роли»." : "Сотрудников пока нет.");
+      return;
+    }
+    while (targets.length === 0) {
+      const picked = await pickMany(conversation, ctx, {
+        prompt: isByRole ? "Отметь роли, можно несколько:" : "Отметь сотрудников, можно несколько:", items, doneLabel: "➡️ Готово",
+      });
+      if (!picked) return;
+      targets = picked;
+      if (targets.length === 0) await ctx.reply("Нужно отметить хотя бы один вариант.");
+    }
   }
+  const connect = targets.map(({ id }) => ({ id }));
 
-  const required = await askYesNo("Обязательный вопрос?");
-  if (!required) return;
   const remind = await askYesNo("Напоминать, пока не ответит?");
   if (!remind) return;
   const include = await askYesNo("Включать в сводные отчёты?");
@@ -105,9 +108,9 @@ export async function newQuestionConversation(conversation: MyConversation, ctx:
         scheduleType: schedule === "EXACT_TIME" ? "EXACT_TIME" : "RECURRING",
         exactTime: schedule === "EXACT_TIME" ? new Date() : null,
         ...recurrence,
-        targetRoleId,
-        targetUserId,
-        isRequired: required === "yes",
+        audience,
+        targetRoles: isByRole ? { connect } : undefined,
+        targetUsers: audience === "USERS" ? { connect } : undefined,
         remindUntilAnswered: remind === "yes",
         includeInReport: include === "yes",
       },

@@ -1,5 +1,5 @@
 import { InlineKeyboard } from "grammy";
-import { escapeHtml, prisma, sendTelegramMessage } from "@standup/shared";
+import { notifyProjectTeam, prisma } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
 import { confirm, pickMany, waitForText } from "../utils/dialog";
 import { MAX_PROJECT_NAME_LENGTH } from "../utils/text";
@@ -45,11 +45,5 @@ export async function newProjectConversation(
     reply_markup: new InlineKeyboard().text("🗑 Удалить проект", `del_project_${projectId}`),
   });
 
-  await conversation.external(async () => {
-    for (const member of colleagues) {
-      if (memberIds.includes(member.id) && member.telegramId) {
-        await sendTelegramMessage(member.telegramId, `📂 Тебя добавили в проект «<b>${escapeHtml(name)}</b>»`);
-      }
-    }
-  });
+  await conversation.external(() => notifyProjectTeam(name, { memberIds, managerIds: [] }, user.id));
 }

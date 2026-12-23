@@ -1,23 +1,28 @@
 "use server";
 import {
-  canManageTask, canViewTask, createTask as createTaskRecord, managesProject, notifyBlockerOpened, notifyBlockerResolved,
-  notifyDeadlineChanged, notifyTaskAssigned, notifyTaskComment, notifyTasksCompleted, openBlocker, prisma, resolveBlocker,
-  updateTask as updateTaskRecord, type FreeStatus,
+  canDeleteTask, canManageTask, canViewTask, createTask as createTaskRecord, isManager, managesProject, notifyBlockerOpened, notifyBlockerResolved,
+  notifyDeadlineChanged, notifyTaskAssigned, notifyTaskComment, notifyTasksCompleted, openBlocker, prisma, readableProjectsWhere,
+  resolveBlocker, updateTask as updateTaskRecord, type FreeStatus, type TaskChanges,
 } from "@standup/shared";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { requireManager, requireUser, type CurrentUser } from "../lib/auth";
-import { deadline, NO_TITLE, NOT_AVAILABLE, text } from "../lib/form";
+import { requireUser, type CurrentUser } from "../lib/auth";
+import { deadline, list, NO_TITLE, NOT_AVAILABLE, text } from "../lib/form";
 
 const MAX_TITLE_LENGTH = 300;
-const NOT_A_MEMBER = "Этот сотрудник не участвует в проекте.";
+const NOT_A_MEMBER = "Исполнитель не участвует в этом проекте. Сначала добавь его в команду.";
+const NO_PROJECT = "Ты не участвуешь в этом проекте или он в архиве.";
 const FREE_STATUSES: readonly string[] = ["TODO", "IN_PROGRESS", "DONE"] satisfies FreeStatus[];
 
 /** Задачи видны на многих страницах, поэтому обновляем их все. */
 const refresh = () => revalidatePath("/", "layout");
 
-const isMember = async (userId: string, projectId: string) =>
-  (await prisma.user.count({ where: { id: userId, isActive: true, projects: { some: { id: projectId } } } })) > 0;
+const areMembers = async (userIds: string[], projectId: string) =>
+  (await prisma.user.count({ where: { id: { in: userIds }, isActive: true, projects: { some: { id: projectId } } } })) === userIds.length;
+
+/** Действующий проект, в который человек может положить задачу. */
+const canUseProject = async (user: CurrentUser, projectId: string) =>
+  (await prisma.project.count({ where: { AND: [{ id: projectId, isActive: true }, readableProjectsWhere(user)] } })) > 0;
 
 /** Задача, если человек может ею управлять. */
 async function findManagedTask(user: CurrentUser, taskId: string | null) {
@@ -25,45 +30,56 @@ async function findManagedTask(user: CurrentUser, taskId: string | null) {
   return task && canManageTask(user, task) ? task : null;
 }
 
+/**
+ * Новая задача. Руководитель поручает её одному или сразу нескольким участникам проекта:
+ * каждый получает свою. Остальные создают задачи только себе.
+ */
 export async function createTask(formData: FormData) {
-  const user = await requireManager();
-  const projectId = text(formData, "projectId");
-  const title = text(formData, "title", MAX_TITLE_LENGTH);
-  const assigneeId = text(formData, "assigneeId");
-  if (!title) return NO_TITLE;
-  if (!projectId || !managesProject(user, projectId)) return NOT_AVAILABLE;
-  if (assigneeId && !(await isMember(assigneeId, projectId))) return NOT_A_MEMBER;
-
-  const task = await createTaskRecord({ title, projectId, assigneeId, createdById: user.id, deadline: deadline(formData) });
-  if (assigneeId) await notifyTaskAssigned(task.id, user);
-  refresh();
-}
-
-/** Своя задача: её создаёт для себя любой сотрудник, в своём проекте или без него. */
-export async function createOwnTask(formData: FormData) {
   const user = await requireUser();
   const title = text(formData, "title", MAX_TITLE_LENGTH);
   const projectId = text(formData, "projectId");
   if (!title) return NO_TITLE;
-  const isOwnProject = !projectId ||
-    (await prisma.project.count({ where: { id: projectId, isActive: true, users: { some: { id: user.id } } } })) > 0;
-  if (!isOwnProject) return "Ты не участвуешь в этом проекте или он в архиве.";
-  await createTaskRecord({ title, projectId, assigneeId: user.id, createdById: user.id, deadline: deadline(formData) });
+  if (projectId && !(await canUseProject(user, projectId))) return NO_PROJECT;
+
+  const canAssign = projectId !== null && managesProject(user, projectId);
+  const assigneeIds = canAssign ? list(formData, "assigneeIds") : [];
+  if (projectId && !(await areMembers(assigneeIds, projectId))) return NOT_A_MEMBER;
+  // Задача проекта может подождать исполнителя, а своя сразу назначается автору
+  const assignees = assigneeIds.length > 0 ? assigneeIds : [canAssign ? null : user.id];
+
+  const tasks = await prisma.$transaction(async (tx) => {
+    const created = [];
+    for (const assigneeId of assignees) {
+      created.push(await createTaskRecord({ title, projectId, assigneeId, createdById: user.id, deadline: deadline(formData) }, tx));
+    }
+    return created;
+  });
+  await Promise.all(tasks.filter(({ assigneeId }) => assigneeId).map(({ id }) => notifyTaskAssigned(id, user)));
   refresh();
 }
 
-/** Правка из карточки проекта: доступна только тому, кто руководит проектом. */
+/** Правка задачи. Исполнителя меняет только руководитель проекта, остальное — любой, кто управляет задачей. */
 export async function updateTask(formData: FormData) {
-  const user = await requireManager();
+  const user = await requireUser();
   const task = await findManagedTask(user, text(formData, "taskId"));
   const title = text(formData, "title", MAX_TITLE_LENGTH);
-  const assigneeId = text(formData, "assigneeId");
   if (!title) return NO_TITLE;
-  if (!task || !managesProject(user, task.projectId)) return NOT_AVAILABLE;
-  const isNewAssignee = assigneeId !== null && assigneeId !== task.assigneeId;
-  if (isNewAssignee && task.projectId && !(await isMember(assigneeId, task.projectId))) return NOT_A_MEMBER;
+  if (!task) return NOT_AVAILABLE;
 
-  const update = await updateTaskRecord(task.id, { title, assigneeId, deadline: deadline(formData) }, user.id);
+  const changes: TaskChanges = { title, deadline: deadline(formData) };
+  const projectId = formData.has("projectId") ? text(formData, "projectId") : task.projectId;
+  const isMoved = projectId !== task.projectId;
+  if (isMoved && projectId && !(await canUseProject(user, projectId))) return NO_PROJECT;
+  changes.projectId = projectId;
+
+  if (formData.has("assigneeId") && managesProject(user, projectId)) changes.assigneeId = text(formData, "assigneeId");
+  const assigneeId = changes.assigneeId === undefined ? task.assigneeId : changes.assigneeId;
+  const isNewAssignee = assigneeId !== task.assigneeId;
+  // Прежнего исполнителя, которого убрали из команды, правка названия или срока не трогает
+  if (projectId && assigneeId && (isMoved || isNewAssignee) && !(await areMembers([assigneeId], projectId))) return NOT_A_MEMBER;
+  if (isMoved && !projectId && assigneeId && assigneeId !== user.id) return "Без проекта может быть только своя задача.";
+
+  const update = await updateTaskRecord(task.id, changes, user.id);
   if (isNewAssignee) await notifyTaskAssigned(task.id, user);
   else if (update && update.before.deadline?.getTime() !== update.after.deadline?.getTime()) await notifyDeadlineChanged(task.id, user);
   refresh();
@@ -113,12 +129,13 @@ export async function addTaskComment(formData: FormData) {
   refresh();
 }
 
+/** Удалить можно задачу своего проекта или личную, которую человек сам себе и поставил. */
 export async function deleteTask(formData: FormData) {
-  const user = await requireManager();
+  const user = await requireUser();
   const task = await findManagedTask(user, text(formData, "taskId"));
-  if (!task) return NOT_AVAILABLE;
+  if (!task || !canDeleteTask(user, task)) return NOT_AVAILABLE;
   await prisma.task.deleteMany({ where: { id: task.id } });
   refresh();
   // Со страницы самой задачи нужно уйти: её больше нет
-  if (formData.get("leave") === "true") redirect(task.projectId ? "/projects" : "/my-tasks");
+  if (formData.get("leave") === "true") redirect(task.projectId && isManager(user) ? "/projects" : "/my-tasks");
 }

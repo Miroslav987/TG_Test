@@ -1,3 +1,4 @@
+import { prisma } from "./client";
 import type { WebAppButton } from "./webApp";
 
 const SEND_TIMEOUT_MS = 15_000;
@@ -17,6 +18,7 @@ export function escapeHtml(text: string): string {
 /**
  * Отправляет сообщение в разметке HTML. Все подставляемые данные нужно пропускать
  * через `escapeHtml`. Не бросает ошибок: возвращает, доставлено ли сообщение.
+ * Если человек заблокировал бота, запоминает это, чтобы больше ему не писать.
  */
 export async function sendTelegramMessage(
   telegramId: bigint | string | number,
@@ -38,6 +40,9 @@ export async function sendTelegramMessage(
 
     if (!response.ok) {
       console.warn("Telegram API Warning:", await response.text());
+    }
+    if (response.status === 403) {
+      await prisma.user.updateMany({ where: { telegramId: BigInt(telegramId), botBlockedAt: null }, data: { botBlockedAt: new Date() } });
     }
     return response.ok;
   } catch (error) {

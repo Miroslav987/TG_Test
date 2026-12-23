@@ -59,7 +59,8 @@ model User {
   tasks               Task[]    @relation("AssignedTasks")
   createdTasks        Task[]    @relation("CreatedTasks")
   checkIns         CheckIn[]
-  customQuestions  Question[]         @relation("UserCustomQuestions")
+  questions        Question[]         @relation("QuestionTargetUsers")
+  customQuestions  Question[]         @relation("UserCustomQuestions") // Устарело, см. Question.targetUserId
   reports          Report[]
   QuestionDelivery QuestionDelivery[]
   answers          Answer[]           // <-- ДОБАВЛЕНО ЭТО ПОЛЕ
@@ -94,7 +95,9 @@ model Role {
   id        String     @id @default(uuid())
   name      String     @unique // developer, sales, etc.
   users     User[]     @relation("UserRoles")
-  questions Question[] @relation("RoleQuestions")
+  questions Question[] @relation("QuestionTargetRoles")
+
+  oldQuestions Question[] @relation("RoleQuestions") // Устарело, см. Question.targetRoleId
 }
 
 model Project {
@@ -229,18 +232,33 @@ enum RecurrenceInterval {
   WEEKLY
 }
 
+/// Кому бот задаёт вопрос.
+enum QuestionAudience {
+  ALL
+  ROLES
+  USERS
+}
+
 model Question {
   id          String       @id @default(uuid())
   text        String
   type        QuestionType
   options     String[] // Для типа SELECT
   checkInTime CheckInTime? // <-- Добавьте '?'
-  isRequired  Boolean      @default(true)
+  isActive    Boolean      @default(true) // Остановленный вопрос бот не задаёт, но ответы на него сохраняются
   includeInReport Boolean      @default(true)
   remindUntilAnswered Boolean      @default(false)
 
   createdAt           DateTime     @default(now())
 
+  // Хранится отдельно от списков: если удалить последнюю роль, вопрос не станет общим
+  audience    QuestionAudience @default(ALL)
+  targetRoles Role[]           @relation("QuestionTargetRoles")
+  targetUsers User[]           @relation("QuestionTargetUsers")
+
+  // Устарели, код их не читает. Остаются, чтобы прежняя версия бота работала во время
+  // обновления; удалить следующей миграцией
+  isRequired   Boolean @default(true)
   targetRoleId String?
   targetRole   Role?   @relation("RoleQuestions", fields: [targetRoleId], references: [id])
   targetUserId String?

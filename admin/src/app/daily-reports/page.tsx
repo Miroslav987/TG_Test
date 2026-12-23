@@ -1,20 +1,25 @@
 import Link from "next/link";
 import {
-  formatDeadline, formatDraft, getDaySummary, getSettings, toDraft, type DayState, type DaySummary,
+  formatDateStr, formatDeadline, formatDraft, getDaySummary, getSettings, isDateStr, isNudgedToday, isoDayOf, isReachable, peopleToNudge, shiftDateStr,
+  toDateStr, toDraft, type DayState, type DaySummary,
 } from "@standup/shared";
-import { Ban, Check, Flame, Hourglass, Moon, Palmtree, Pause, Users, type LucideIcon } from "lucide-react";
+import { Ban, BellRing, Check, ChevronLeft, ChevronRight, Flame, Hourglass, Moon, Palmtree, Pause, Users, type LucideIcon } from "lucide-react";
+import { remindAboutReport } from "../../actions/dayReports";
+import ActionForm, { SubmitButton } from "../../components/ActionForm";
+import FilterForm from "../../components/FilterForm";
 import Hint from "../../components/Hint";
 import StatusSelect from "../../components/StatusSelect";
 import { Avatar, EmptyState, PageHeader } from "../../components/ui";
 import { requireManager } from "../../lib/auth";
-import { formatDateTime, formatTime } from "../../lib/format";
+import { DAY_NAMES, formatDateTime, formatTime } from "../../lib/format";
 import { listPeople } from "../../lib/people";
 
 export const metadata = { title: "Итоги дня" };
 
 const HELP = [
   { title: "Откуда берутся отчёты", text: "Сотрудники рассказывают боту, что сделали за день: кнопкой «Итоги дня», текстом или голосом." },
-  { title: "Ждём отчёт", text: "Сегодня человек работает, но итоги ещё не прислал. Через час после конца его рабочего дня бот напомнит сам." },
+  { title: "Ждём отчёт", text: "Сегодня человек работает, но итоги ещё не прислал. Через час после конца его рабочего дня бот напомнит сам. Раньше можно напомнить кнопкой: каждому не чаще раза в день." },
+  { title: "Прошедшие дни", text: "Листай дни стрелками или выбери дату. Отчёты и задачи покажутся за тот день, а статусы задач — нынешние." },
   { title: "Требует внимания", text: "Задачи, которые стоят из-за препятствия, и задачи с прошедшим сроком. Нажми на название, чтобы открыть задачу." },
   { title: "Та же сводка в Telegram", text: "Бот присылает её администраторам и руководителям проектов вечером. Время выбирает администратор в «Настройках»." },
 ];
@@ -30,38 +35,65 @@ const STATES: Record<DayState, { label: string; color: string; icon: LucideIcon 
 /** Сначала те, кого ждём, потом сдавшие, потом те, кто сегодня не работает. */
 const ORDER: DayState[] = ["MISSING", "SUBMITTED", "ABSENT", "PAUSED", "DAY_OFF"];
 
-export default async function DailyReportsPage() {
+/** За прошедший день отчёта уже не ждут. */
+const labelOf = (state: DayState, isPast: boolean) => (isPast && state === "MISSING" ? "Отчёта не было" : STATES[state].label);
+
+export default async function DailyReportsPage({ searchParams }: { searchParams: Promise<{ date?: string }> }) {
   const user = await requireManager();
   const now = new Date();
-  const [summary, settings, helpers] = await Promise.all([
-    getDaySummary(user, now), getSettings(), listPeople({ id: { not: user.id } }),
-  ]);
+  const settings = await getSettings();
+  const today = toDateStr(now, settings.timezone);
+  const { date: requested } = await searchParams;
+  const pastDate = isDateStr(requested) && requested < today ? requested : undefined;
+  const isPast = pastDate !== undefined;
+  const date = pastDate ?? today;
+
+  const [summary, helpers] = await Promise.all([getDaySummary(user, now, pastDate), listPeople({ id: { not: user.id } })]);
+  const canNudge = new Set(isPast ? [] : peopleToNudge(summary, user.id).filter((person) => !isNudgedToday(person.user, now)).map((person) => person.user.id));
+  const link = (day: string) => (day < today ? `/daily-reports?date=${day}` : "/daily-reports");
   const { blockers, overdue } = summary;
   const people = summary.people.toSorted((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
 
   return (
     <>
-      <PageHeader title="Итоги дня" description={`Что происходит в команде сегодня, ${formatDateTime(now, settings.timezone)}.`} help={HELP} />
+      <PageHeader title="Итоги дня" description={isPast ? "Кто и что рассказал о своей работе в этот день." : "Что происходит в команде сегодня."} help={HELP}>
+        {canNudge.size > 0 && (
+          <ActionForm action={remindAboutReport} success="Напоминания отправлены">
+            <SubmitButton icon={<BellRing />} pendingLabel="Отправляю…">Напомнить тем, кто не сдал</SubmitButton>
+          </ActionForm>
+        )}
+      </PageHeader>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-6">
+        <div className="flex items-center gap-1.5">
+          <Link href={link(shiftDateStr(date, -1))} className="btn btn-secondary px-2.5" aria-label="Предыдущий день"><ChevronLeft /></Link>
+          <FilterForm key={date} path="/daily-reports" className="flex items-center gap-2">
+            <input type="date" name="date" defaultValue={date} max={today} required aria-label="День" className="field w-40" />
+          </FilterForm>
+          {isPast && <Link href={link(shiftDateStr(date, 1))} className="btn btn-secondary px-2.5" aria-label="Следующий день"><ChevronRight /></Link>}
+        </div>
+        {isPast && <Link href="/daily-reports" className="btn btn-secondary">Сегодня</Link>}
+        <span className="font-semibold">{isPast ? `${DAY_NAMES[isoDayOf(date)]}, ${formatDateStr(date)}` : `Сегодня, данные на ${formatTime(now, settings.timezone)}`}</span>
+      </div>
 
       {people.length === 0 && (
-        <EmptyState icon={Users} title="В проектах пока нет участников">Добавь людей на странице «Проекты», и здесь появятся их отчёты.</EmptyState>
+        <EmptyState icon={Users} title="В проектах пока нет участников">{user.isAdmin ? "Добавь их на страницах «Сотрудники» и «Проекты», и здесь появятся их отчёты." : "Когда администратор добавит людей, здесь появятся их отчёты."}</EmptyState>
       )}
       {people.length > 0 && (
         <ul className="flex flex-wrap gap-3 mb-8">
           {ORDER.map((state) => {
             const count = people.filter((person) => person.state === state).length;
-            const { label, color, icon: Icon } = STATES[state];
+            const { color, icon: Icon } = STATES[state];
             return count > 0 && (
               <li key={state} className="card flex items-center gap-3 pl-3 pr-5 py-3">
                 <span className={`grid place-items-center size-10 rounded-lg ${color}`}><Icon className="size-5" /></span>
-                <span><b className="block text-xl font-semibold leading-tight">{count}</b><span className="text-sm text-muted">{label}</span></span>
+                <span><b className="block text-xl font-semibold leading-tight">{count}</b><span className="text-sm text-muted">{labelOf(state, isPast)}</span></span>
               </li>
             );
           })}
         </ul>
       )}
 
-      {(blockers.length > 0 || overdue.length > 0) && (
+      {!isPast && (blockers.length > 0 || overdue.length > 0) && (
         <section className="mb-10">
           <h2 className="mb-3 text-lg font-semibold">Требует внимания</h2>
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
@@ -88,7 +120,7 @@ export default async function DailyReportsPage() {
               <div className="card p-5 text-sm">
                 <h3 className="flex items-center gap-2 mb-3 font-semibold text-blocked-ink">
                   <Flame className="size-[18px]" />Просрочено: {overdue.length}
-                  <Hint about="Просрочено">Срок прошёл, а задача ещё не выполнена. Срок и исполнителя можно изменить на странице «Проекты».</Hint>
+                  <Hint about="Просрочено">Срок прошёл, а задача ещё не выполнена. Открой задачу и нажми «Изменить», чтобы поставить новый срок или исполнителя.</Hint>
                 </h3>
                 <ul className="divide-y">
                   {overdue.map((task) => (
@@ -106,13 +138,20 @@ export default async function DailyReportsPage() {
 
       {people.length > 0 && <h2 className="mb-3 text-lg font-semibold">Отчёты по людям</h2>}
       <div className="space-y-4">
-        {people.map((person) => <PersonCard key={person.user.id} person={person} helpers={helpers} />)}
+        {people.map((person) => <PersonCard key={person.user.id} person={person} helpers={helpers} isPast={isPast} canNudge={canNudge.has(person.user.id)} wasNudged={!isPast && isNudgedToday(person.user, now)} />)}
       </div>
     </>
   );
 }
 
-function PersonCard({ person, helpers }: { person: DaySummary["people"][number]; helpers: Awaited<ReturnType<typeof listPeople>> }) {
+function PersonCard({ person, helpers, isPast, canNudge, wasNudged }: {
+  person: DaySummary["people"][number];
+  helpers: Awaited<ReturnType<typeof listPeople>>;
+  isPast: boolean;
+  canNudge: boolean;
+  /** Сегодня уже напоминали кнопкой. */
+  wasNudged: boolean;
+}) {
   const { user, state, absence, partialAbsences, reports, planAnswers, plannedTasks, movedTasks } = person;
   const plannedIds = new Set(plannedTasks.map(({ id }) => id));
   const otherTasks = movedTasks.filter(({ id }) => !plannedIds.has(id));
@@ -121,7 +160,7 @@ function PersonCard({ person, helpers }: { person: DaySummary["people"][number];
   // Причина отсутствия бывает личной, поэтому здесь её не показываем
   const away = [...(absence ? [absence] : []), ...partialAbsences].map((item) => formatDraft(toDraft(item, user.timezone))).join("; ");
 
-  const { label, color, icon: Icon } = STATES[state];
+  const { color, icon: Icon } = STATES[state];
 
   return (
     <article className="card">
@@ -131,7 +170,19 @@ function PersonCard({ person, helpers }: { person: DaySummary["people"][number];
           <h3 className="font-semibold truncate">{user.name}</h3>
           {away && <p className="text-sm text-muted">{away}</p>}
         </div>
-        <span className={`badge ${color}`}><Icon />{label}</span>
+        {state === "MISSING" && !isPast && !canNudge && (wasNudged || !isReachable(user)) && (
+          <span className="flex items-center gap-1.5 text-sm text-muted">
+            {wasNudged ? "Напоминание отправлено" : "Нет связи в Telegram"}
+            {!wasNudged && <Hint about="Нет связи в Telegram">Человек ещё не открыл ссылку-приглашение или остановил бота, поэтому сообщения до него не доходят. Попроси его нажать «Старт» в чате с ботом.</Hint>}
+          </span>
+        )}
+        {canNudge && (
+          <ActionForm action={remindAboutReport} success="Напоминание отправлено">
+            <input type="hidden" name="userId" value={user.id} />
+            <SubmitButton className="btn btn-small btn-secondary" icon={<BellRing />} aria-label={`Напомнить об отчёте: ${user.name}`}>Напомнить</SubmitButton>
+          </ActionForm>
+        )}
+        <span className={`badge ${color}`}><Icon />{labelOf(state, isPast)}</span>
       </div>
 
       {hasDetails && (
@@ -146,7 +197,7 @@ function PersonCard({ person, helpers }: { person: DaySummary["people"][number];
                 </div>
               </div>
             ))}
-            {reports.length === 0 && <p className="text-muted">Отчёта пока нет.</p>}
+            {reports.length === 0 && <p className="text-muted">{isPast ? "Отчёта не было." : "Отчёта пока нет."}</p>}
           </div>
 
           <div className="min-w-0 space-y-6">
@@ -158,10 +209,10 @@ function PersonCard({ person, helpers }: { person: DaySummary["people"][number];
               </div>
             )}
             <div>
-              <Heading>{plannedTasks.length > 0 ? "Другие задачи за сегодня" : "Задачи за сегодня"}</Heading>
+              <Heading>{plannedTasks.length > 0 ? "Другие задачи за день" : "Задачи за день"}</Heading>
               {otherTasks.length > 0
                 ? <TaskRows tasks={otherTasks} helpers={helpers} />
-                : <p className="text-muted">Сегодня задачи не менялись.</p>}
+                : <p className="text-muted">В этот день задачи не менялись.</p>}
             </div>
           </div>
         </div>

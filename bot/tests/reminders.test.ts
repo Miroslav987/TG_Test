@@ -3,8 +3,7 @@ import assert from "node:assert/strict";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fromZonedTime } from "date-fns-tz";
 import { Api } from "grammy";
-import { deadlineFromStr, fromDateStr, prisma, toDateStr, type User } from "@standup/shared";
-import { nudgeMissing } from "../src/services/digest";
+import { deadlineFromStr, fromDateStr, getDaySummary, nudgeMissing, prisma, toDateStr, type User } from "@standup/shared";
 import { runSchedulerTick } from "../src/scheduler";
 
 const TZ = "Asia/Bishkek";
@@ -147,6 +146,37 @@ describe("напоминания", { skip }, () => {
       assert.doesNotMatch(await tick("2026-12-26T20:31", boss), /Сводка/);
     });
 
+    it("итоги прошедшего дня берутся за сам этот день", async () => {
+      const boss = await createUser({ isAdmin: true, name: "Босс" });
+      const worker = await createUser({ name: "Анна" });
+      const paused = await createUser({ name: "Борис" });
+      const now = at("2026-12-23T12:00");
+      await prisma.checkIn.create({ data: { userId: worker.id, type: "EVENING", createdAt: at("2026-12-21T23:59") } });
+      await prisma.pause.create({ data: { userId: paused.id, startedAt: at("2026-12-21T10:00"), endsAt: at("2026-12-21T18:00") } });
+      await prisma.absence.create({
+        data: { userId: boss.id, type: "FULL_DAY", startDate: fromDateStr("2026-12-22", TZ), endDate: fromDateStr("2026-12-22", TZ) },
+      });
+      const states = async (date?: string) =>
+        (await getDaySummary(asActor(boss), now, date)).people.map(({ user, state }) => `${user.name}: ${state}`);
+      assert.deepEqual(await states("2026-12-20"), ["Анна: DAY_OFF", "Борис: DAY_OFF", "Босс: DAY_OFF"]);
+      assert.deepEqual(await states("2026-12-21"), ["Анна: SUBMITTED", "Борис: PAUSED", "Босс: MISSING"]);
+      assert.deepEqual(await states("2026-12-22"), ["Анна: MISSING", "Борис: MISSING", "Босс: ABSENT"]);
+      assert.deepEqual(await states(), ["Анна: MISSING", "Борис: MISSING", "Босс: MISSING"]);
+    });
+
+    it("напоминание можно отправить одному человеку", async () => {
+      const boss = await createUser({ isAdmin: true });
+      const [first, second] = [await createUser(), await createUser()];
+      telegram.calls = [];
+      assert.equal(await nudgeMissing(asActor(boss), at("2026-12-22T20:40"), first.id), 1);
+      assert.deepEqual(telegram.calls.map((call) => String(call.payload.chat_id)), [String(first.telegramId)]);
+      // Если человек заблокировал бота, отметка о напоминании не остаётся, а сам он запоминается
+      telegram.fail = () => ({ error_code: 403, description: "Forbidden: bot was blocked by the user" });
+      assert.equal(await nudgeMissing(asActor(boss), at("2026-12-22T20:41"), second.id), 0);
+      const { lastNudgeAt, botBlockedAt } = await prisma.user.findUniqueOrThrow({ where: { id: second.id } });
+      assert.ok(lastNudgeAt === null && botBlockedAt !== null);
+    });
+
     it("отключается и переносится в настройках", async () => {
       const boss = await createUser({ isAdmin: true });
       await prisma.settings.create({ data: { digestTime: "18:00", digestEnabled: false } });
@@ -162,7 +192,7 @@ describe("напоминания", { skip }, () => {
       await createUser({ botBlockedAt: new Date() });
       const now = at("2026-12-22T20:40");
       telegram.calls = [];
-      const counts = await Promise.all([boss, second, boss].map((user) => nudgeMissing(api(), asActor(user), now)));
+      const counts = await Promise.all([boss, second, boss].map((user) => nudgeMissing(asActor(user), now)));
       // Сотруднику одно сообщение, каждый из руководителей получает своё от другого
       assert.equal(counts.reduce((sum, count) => sum + count, 0), 3);
       assert.equal(telegram.calls.filter((call) => String(call.payload.chat_id) === String(worker.telegramId)).length, 1);

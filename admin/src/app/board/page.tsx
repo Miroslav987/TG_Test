@@ -1,8 +1,10 @@
 import { ownTasksWhere, prisma, safeTimezone, toDateStr, visibleProjectsWhere, isManager } from "@standup/shared";
 import Board from "../../components/Board";
+import { NewTaskButton } from "../../components/TaskForm";
 import { PageHeader, Tabs } from "../../components/ui";
 import { requireUser } from "../../lib/auth";
 import { listPeople } from "../../lib/people";
+import { listTaskProjects } from "../../lib/projects";
 
 /** Сколько дней выполненная задача остаётся на доске. */
 const DONE_DAYS = 14;
@@ -10,6 +12,7 @@ const DONE_DAYS = 14;
 export const metadata = { title: "Доска" };
 
 const HELP = [
+  { title: "Добавить задачу", text: "Нажми «Новая задача». Руководитель проекта может поручить её сразу нескольким участникам." },
   { title: "Переместить задачу", text: "На компьютере перетащи карточку мышью в другой столбец. На телефоне нажми на цветной статус внизу карточки и выбери новый." },
   { title: "Четыре столбца", text: "«К выполнению» — ещё не начато. «В работе» — делается сейчас. «Заблокирована» — что-то мешает. «Выполнена» — готово." },
   { title: "Заблокировать задачу", text: "При переносе в «Заблокирована» нужно написать причину. Можно выбрать, кто поможет: бот напишет этому человеку." },
@@ -27,7 +30,7 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
   // Только из доступных: чужой проект из адресной строки не откроется
   const project = projects.find(({ id }) => id === requested);
 
-  const [tasks, helpers] = await Promise.all([
+  const [tasks, helpers, taskProjects] = await Promise.all([
     prisma.task.findMany({
       where: {
         AND: [
@@ -44,6 +47,7 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
       orderBy: [{ deadline: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
     }),
     listPeople({ id: { not: user.id } }),
+    listTaskProjects(user),
   ]);
 
   return (
@@ -52,7 +56,10 @@ export default async function BoardPage({ searchParams }: { searchParams: Promis
         title="Доска"
         description={project ? `${project.name}: задачи всех участников.` : "Твои задачи по столбцам: от новых к выполненным."}
         help={HELP}
-      />
+      >
+        {/* key: на другой вкладке проект новой задачи тоже другой */}
+        <NewTaskButton key={project?.id} projects={taskProjects} projectId={project?.id} />
+      </PageHeader>
       {projects.length > 0 && (
         <div className="mb-5">
           <Tabs

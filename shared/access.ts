@@ -32,6 +32,10 @@ export const ownTasksWhere = (userId: string): Prisma.TaskWhereInput =>
 export const canManageTask = (actor: Actor, task: TaskOwnership) =>
   ownsTask(actor.id, task) || managesProject(actor, task.projectId);
 
+/** Удалить задачу вместе с историей может руководитель проекта, а сотрудник — только ту, что поставил себе сам. */
+export const canDeleteTask = (actor: Actor, task: TaskOwnership) =>
+  managesProject(actor, task.projectId) || (ownsTask(actor.id, task) && task.createdById === actor.id);
+
 /** Автор видит, что стало с поручением, даже если управлять им уже не может. */
 export const canViewTask = (actor: Actor, task: TaskOwnership) =>
   canManageTask(actor, task) || task.createdById === actor.id;

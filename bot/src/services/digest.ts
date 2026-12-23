@@ -1,12 +1,10 @@
 import { InlineKeyboard, type Api } from "grammy";
 import { formatInTimeZone } from "date-fns-tz";
 import {
-  escapeHtml, formatDeadline, formatDraft, getDaySummary, isReachable, prisma, startOfDayInTz, toDateStr, toDraft, webAppRow,
-  type Actor, type DaySummary, type User,
+  escapeHtml, formatDeadline, formatDraft, getDaySummary, isReachable, peopleToNudge, toDateStr, toDraft, webAppRow,
+  type Actor, type DaySummary,
 } from "@standup/shared";
-import { isBlockedError } from "../utils/telegramErrors";
 import { joinLines, truncate } from "../utils/text";
-import { markBotBlocked } from "./notify";
 
 const MAX_NAMES = 40;
 const MAX_TASKS = 8;
@@ -18,10 +16,6 @@ const listNames = (people: Person[], describe = (person: Person) => escapeHtml(t
   if (people.length > MAX_NAMES) names.push(`…и ещё ${people.length - MAX_NAMES}`);
   return names.join(", ");
 };
-
-/** Кому кнопка напомнит об отчёте: не сдал, доступен в Telegram и это не сам руководитель. */
-const peopleToNudge = (summary: DaySummary, actorId: string) =>
-  summary.people.filter(({ user, state }) => state === "MISSING" && user.id !== actorId && isReachable(user));
 
 export interface Digest {
   text: string;
@@ -90,36 +84,3 @@ function buildKeyboard(nudgeData: string | null): InlineKeyboard | undefined {
 
 export const sendDigest = (api: Api, telegramId: bigint, { text, keyboard }: Digest) =>
   api.sendMessage(Number(telegramId), text, { parse_mode: "HTML", reply_markup: keyboard });
-
-/**
- * Напоминает тем, кто не сдал отчёт. Каждому не чаще раза в день, кто бы из
- * руководителей ни нажал кнопку. Возвращает число отправленных сообщений.
- */
-export async function nudgeMissing(api: Api, actor: Actor, now: Date): Promise<number> {
-  const people = peopleToNudge(await getDaySummary(actor, now), actor.id);
-  let sent = 0;
-  for (const { user } of people) {
-    if (await nudge(api, user, now)) sent++;
-  }
-  return sent;
-}
-
-async function nudge(api: Api, user: User, now: Date): Promise<boolean> {
-  // Условие и отметка одним запросом: одновременные нажатия не дадут двух сообщений
-  const { count } = await prisma.user.updateMany({
-    where: { id: user.id, OR: [{ lastNudgeAt: null }, { lastNudgeAt: { lt: startOfDayInTz(now, user.timezone) } }] },
-    data: { lastNudgeAt: now },
-  });
-  if (count === 0) return false;
-  try {
-    await api.sendMessage(Number(user.telegramId), "🔔 Руководитель ждёт твой отчёт за сегодня. Расскажи, что сделано, — это займёт минуту.", {
-      reply_markup: new InlineKeyboard().text("📊 Заполнить отчет", "start_evening").row().text("🚫 Ничего не делал(а)", "nothing_done"),
-    });
-    return true;
-  } catch (error) {
-    if (isBlockedError(error)) await markBotBlocked(user.telegramId!);
-    else console.error(`Не удалось напомнить об отчёте ${user.id}:`, error);
-    await prisma.user.update({ where: { id: user.id }, data: { lastNudgeAt: user.lastNudgeAt } });
-    return false;
-  }
-}

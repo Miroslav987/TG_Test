@@ -10,6 +10,8 @@ export * from './daySummary';
 export * from './gemini';
 export * from './labels';
 export * from './notifications';
+export * from './nudge';
+export * from './questions';
 export * from './schedule';
 export * from './settings';
 export * from './streak';

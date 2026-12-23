@@ -1,7 +1,6 @@
 import { InlineKeyboard } from "grammy";
-import { escapeHtml, prisma, toDateStr } from "@standup/shared";
+import { escapeHtml, notifyAboutAbsence, prisma, toDateStr } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
-import { notifyAboutAbsence } from "../services/notify";
 import {
   formatDraft, isCancelWord, parseAbsenceWithGemini, shiftDraft, toAbsenceData, toDraft, validateAbsence,
   type AbsenceValidation,

@@ -1,4 +1,4 @@
-import { getSettings, prisma } from "@standup/shared";
+import { audienceInclude, audienceWhere, getSettings, prisma } from "@standup/shared";
 import { requireAdmin } from "../../../lib/auth";
 import { formatDateTime } from "../../../lib/format";
 import { notFound } from "next/navigation";
@@ -16,6 +16,7 @@ export default async function QuestionHistoryPage({ params }: { params: Promise<
   const question = await prisma.question.findUnique({
     where: { id },
     include: {
+      ...audienceInclude,
       answers: {
         include: {
           user: { select: { name: true } },
@@ -28,27 +29,10 @@ export default async function QuestionHistoryPage({ params }: { params: Promise<
 
   if (!question) notFound();
 
-  // 1. ОПРЕДЕЛЯЕМ АУДИТОРИЮ (ЦЕЛЕВЫХ ПОЛЬЗОВАТЕЛЕЙ)
-  let targetUsers: any[] = [];
-  if (question.targetUserId) {
-    targetUsers = await prisma.user.findMany({
-      where: { id: question.targetUserId, isActive: true },
-      orderBy: { name: 'asc' }
-    });
-  } else if (question.targetRoleId) {
-    targetUsers = await prisma.user.findMany({
-      where: { roles: { some: { id: question.targetRoleId } }, isActive: true },
-      orderBy: { name: 'asc' }
-    });
-  } else {
-    // Общий вопрос — для всех активных
-    targetUsers = await prisma.user.findMany({
-      where: { isActive: true },
-      orderBy: { name: 'asc' }
-    });
-  }
+  const targetUsers = await prisma.user.findMany({
+    where: { AND: [{ isActive: true }, audienceWhere(question)] }, select: { id: true, name: true }, orderBy: { name: "asc" },
+  });
 
-  // 2. СОБИРАЕМ СТАТИСТИКУ (ДОСТАВКА И ПОСЛЕДНИЙ ОТВЕТ)
   const audienceStats = await Promise.all(targetUsers.map(async (user) => {
     const lastDelivery = await prisma.questionDelivery.findFirst({
       where: { questionId: question.id, userId: user.id },

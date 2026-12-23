@@ -1,6 +1,5 @@
-import { escapeHtml, prisma } from "@standup/shared";
+import { escapeHtml, notifyAboutAbsence, prisma } from "@standup/shared";
 import type { DialogContext, MyConversation } from "../context";
-import { notifyAboutAbsence } from "../services/notify";
 import {
   absenceKeyboard, formatDraft, isCancelWord, parseAbsenceWithGemini, toAbsenceData, type AbsenceDraft,
 } from "../utils/absences";

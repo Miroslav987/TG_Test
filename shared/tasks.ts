@@ -115,6 +115,13 @@ export function updateTask(id: string, changes: TaskChanges, actorId: string | n
   });
 }
 
+/** Передаёт открытые задачи другому человеку, а с `null` оставляет их без исполнителя. Возвращает id изменённых. */
+export async function reassignOpenTasks(where: Prisma.TaskWhereInput, assigneeId: string | null, actorId: string, db: Db): Promise<string[]> {
+  const tasks = await db.task.findMany({ where: { AND: [where, { status: { not: "DONE" } }] }, select: { id: true } });
+  for (const { id } of tasks) await updateTask(id, { assigneeId }, actorId, db);
+  return tasks.map(({ id }) => id);
+}
+
 /** Отмечает задачу заблокированной. Если блокер уже открыт, обновляет его. Возвращает null, если задачи нет. */
 export function openBlocker(
   taskId: string,
